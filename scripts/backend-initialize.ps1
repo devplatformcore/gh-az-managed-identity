@@ -152,14 +152,129 @@ Invoke-Az -Arguments @(
     '--only-show-errors'
 )
 
+Write-Step 'Waiting for storage account availability'
+$storageAccountReady = $false
+for ($attempt = 1; $attempt -le 24; $attempt++) {
+    $storageAccountJson = az storage account show `
+        --name $StorageAccountName `
+        --resource-group $ResourceGroupName `
+        --query '{provisioningState:provisioningState,statusOfPrimary:statusOfPrimary}' `
+        --output json `
+        --only-show-errors 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$storageAccountJson)) {
+        try {
+            $storageAccount = ($storageAccountJson | ConvertFrom-Json -ErrorAction Stop)
+            if ([string]$storageAccount.provisioningState -ceq 'Succeeded' -and
+                [string]$storageAccount.statusOfPrimary -ceq 'available') {
+                $storageAccountReady = $true
+                break
+            }
+        }
+        catch {
+            # Azure CLI may return a partially available account response during creation.
+        }
+    }
+    Start-Sleep -Seconds 5
+}
+if (-not $storageAccountReady) {
+    throw "Storage account '$StorageAccountName' was created but did not become available in the active subscription '$SubscriptionId' within 120 seconds."
+}
+
 Write-Step 'Ensuring state container'
-Invoke-Az -Arguments @(
-    'storage', 'container', 'create',
-    '--name', $ContainerName,
-    '--account-name', $StorageAccountName,
-    '--auth-mode', 'login',
-    '--only-show-errors'
-)
+$containerReady = $false
+for ($attempt = 1; $attempt -le 24; $attempt++) {
+    $containerExistsJson = az storage container exists `
+        --name $ContainerName `
+        --account-name $StorageAccountName `
+        --auth-mode login `
+        --output json `
+        --only-show-errors 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$containerExistsJson)) {
+        try {
+            $containerExists = (($containerExistsJson | ConvertFrom-Json -ErrorAction Stop).exists)
+            if ($containerExists) {
+                $containerReady = $true
+                break
+            }
+        }
+        catch {
+            # Retry while Azure data-plane propagation completes.
+        }
+    }
+
+    & az storage container create `
+        --name $ContainerName `
+        --account-name $StorageAccountName `
+        --auth-mode login `
+        --output none `
+        --only-show-errors 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $containerReady = $true
+        break
+    }
+
+    $accountKeyJson = az storage account keys list `
+        --account-name $StorageAccountName `
+        --resource-group $ResourceGroupName `
+        --query '[0].value' `
+        --output tsv `
+        --only-show-errors 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$accountKeyJson)) {
+        & az storage container create `
+            --name $ContainerName `
+            --account-name $StorageAccountName `
+            --account-key ([string]$accountKeyJson).Trim() `
+            --output none `
+            --only-show-errors 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $containerReady = $true
+            break
+        }
+    }
+    Start-Sleep -Seconds 5
+}
+if (-not $containerReady) {
+    throw "Unable to create or verify state container '$ContainerName' in storage account '$StorageAccountName' after 120 seconds. Verify the pipeline identity has Storage Blob Data Contributor and that storage account network rules allow Azure CLI access."
+}
+
+Write-Step 'Ensuring AzureRM backend data access'
+$principalId = if (-not [string]::IsNullOrWhiteSpace($env:servicePrincipalId)) {
+    [string]$env:servicePrincipalId
+}
+elseif (-not [string]::IsNullOrWhiteSpace($env:ARM_CLIENT_ID)) {
+    [string]$env:ARM_CLIENT_ID
+}
+else {
+    $null
+}
+if (-not [string]::IsNullOrWhiteSpace($principalId)) {
+    $accountScopeJson = az storage account show `
+        --name $StorageAccountName `
+        --resource-group $ResourceGroupName `
+        --query id `
+        --output tsv `
+        --only-show-errors 2>$null
+    $accountScope = ([string]$accountScopeJson).Trim()
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($accountScope)) {
+        $existingRoleJson = az role assignment list `
+            --assignee $principalId `
+            --scope $accountScope `
+            --role 'Storage Blob Data Contributor' `
+            --query '[0].id' `
+            --output tsv `
+            --only-show-errors 2>$null
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(([string]$existingRoleJson).Trim())) {
+            & az role assignment create `
+                --assignee $principalId `
+                --role 'Storage Blob Data Contributor' `
+                --scope $accountScope `
+                --only-show-errors 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Unable to assign Storage Blob Data Contributor for the Azure Pipelines identity at storage account '$StorageAccountName'. Grant Microsoft.Authorization/roleAssignments/write or assign the role manually."
+            }
+        }
+    }
+}
 
 Write-Step 'Applying storage safeguards'
 Invoke-Az -Arguments @(

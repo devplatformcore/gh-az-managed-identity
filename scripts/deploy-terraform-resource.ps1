@@ -127,21 +127,6 @@ foreach ($dependencyType in $dependencies) {
         }
     }
 
-    $dependencyVariable = switch ($dependencyType) {
-        'az-managed-identity' { 'managed_identity_state_key' }
-        'az-virtual-network' { 'virtual_network_state_key' }
-        default { $null }
-    }
-    if (-not $dependencyVariable) {
-        throw "No Terraform remote-state variable mapping exists for dependency '$dependencyType'."
-    }
-    $dependencyArguments.Add("-var=$dependencyVariable=$dependencyStateKey")
-}
-
-if ($dependencies.Count -gt 0) {
-    $dependencyArguments.Add("-var=state_resource_group_name=$ResourceGroupName")
-    $dependencyArguments.Add("-var=state_storage_account_name=$StorageAccountName")
-    $dependencyArguments.Add("-var=state_container_name=$ContainerName")
 }
 
 $backendArguments = @(
