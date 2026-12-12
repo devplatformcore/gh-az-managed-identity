@@ -136,26 +136,33 @@ stages:
                 if ($LASTEXITCODE -ne 0) {
                   throw "Terraform plan failed with exit code $LASTEXITCODE."
                 }
+
           - task: PowerShell@2
             displayName: Publish resource name/version manifests
             inputs:
               targetType: inline
               pwsh: true
               script: |
-                $arguments = @(
-                  '-ResourceRoot', 'terraform',
-                  '-Organization', '$(System.CollectionUri)',
-                  '-Project', '$(System.TeamProject)',
-                  '-Feed', '${{ parameters.feedName }}',
-                  '-CommitVersions',
-                  '-CommitVersionsToGitHub',
-                  '-GitHubToken', '$(githubToken)'
-                )
-                if ('${{ parameters.deploymentMode }}' -eq 'resource') {
-                  $arguments += @('-ResourceType', '${{ parameters.resourceType }}')
+                $arguments = @{
+                    ResourceRoot = 'terraform'
+                    Organization = '$(System.CollectionUri)'
+                    Project      = '$(System.TeamProject)'
+                    Feed         = '${{ parameters.feedName }}'
+                    CommitVersions = $true
+                    CommitVersionsToGitHub = $true
+                    GitHubToken  = '$(githubToken)'
+                    Force        = $true
                 }
-                $arguments += '-Force'
+
+                if ('${{ parameters.deploymentMode }}' -eq 'resource') {
+                    $arguments.ResourceType = '${{ parameters.resourceType }}'
+                }
+
                 & ./scripts/build-resource-packages.ps1 @arguments
+
+                if (-not $?) {
+                    throw 'Failed to publish resource name/version manifests.'
+                }
             env:
               AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
               GH_TOKEN: $(githubToken)
