@@ -1,0 +1,73 @@
+trigger:
+  branches:
+    include:
+      - local
+pr: none
+
+pool: $(DockerUbuntuAgentPool)
+
+variables:
+  - template: variables/platformcore.yml
+
+parameters:
+  - name: deploymentMode
+    displayName: Terraform deployment mode
+    type: string
+    default: resource
+    values:
+      - resource
+  - name: resourceType
+    displayName: Terraform resource (used only in resource mode)
+    type: string
+    default: az-managed-identity
+    values:
+      - az-managed-identity
+  - name: environment
+    displayName: Terraform environment
+    type: string
+    default: dev
+    values:
+      - dev
+      - stag
+      - prod
+
+stages:
+  - stage: TerraformBackendInitialize
+    displayName: Initialize Terraform state backend
+    condition: succeeded()
+    jobs:
+      - job: InitializeBackend
+        displayName: Create backend storage and tfstate container
+        pool: $(DockerUbuntuAgentPool)
+        steps:
+          - checkout: self
+
+          - task: AzureCLI@2
+            name: BackendDetails
+            displayName: Initialize Terraform backend
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                $backendArguments = @{
+                  ResourceGroupName = 'rg-tf-backend-platformcore'
+                  StorageAccountName = 'platformcorestgbackend'
+                  ContainerName = 'tfstate'
+                  TerraformRoot = '$(Build.SourcesDirectory)/terraform'
+                  Environment = '${{ parameters.environment }}'
+                }
+                if ('${{ parameters.deploymentMode }}' -eq 'resource') {
+                  $backendArguments.ResourceType = '${{ parameters.resourceType }}'
+                }
+                ./scripts/backend-initialize.ps1 @backendArguments -Force
+
+  - template: pipeline-templates/build-pipeline-template.yml
+    parameters:
+      deploymentMode: ${{ parameters.deploymentMode }}
+      resourceType: ${{ parameters.resourceType }}
+      environment: ${{ parameters.environment }}
+      feedName: $(feedName)
+      azureServiceConnection: $(azureServiceConnection)
+

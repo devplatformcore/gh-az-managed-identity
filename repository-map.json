@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "branch": "local",
+  "centralRepository": {
+    "github": {
+      "owner": "devplatformcore",
+      "name": "az-aks-platformcore-lz-tf-iac"
+    },
+    "azureRepos": {
+      "organization": "",
+      "project": "",
+      "name": "ado-az-aks-platformcore-lz-tf-iac"
+    }
+  },
+  "resources": [
+    {
+      "resourceType": "az-aks-cluster",
+      "sourcePath": "terraform/az-aks-cluster",
+      "githubRepository": "az-aks-cluster-iac",
+      "azureRepository": "ado-az-aks-cluster",
+      "dependencies": [
+        "az-managed-identity",
+        "az-virtual-network"
+      ],
+      "existingGitHubRepositories": [
+        "az-aks-cluster-iac",
+        "az-plt-core-aks-tf-iac"
+      ]
+    },
+    {
+      "resourceType": "az-managed-identity",
+      "sourcePath": "terraform/az-managed-identity",
+      "githubRepository": "gh-az-managed-identity",
+      "azureRepository": "ado-az-managed-identity",
+      "existingGitHubRepositories": []
+    },
+    {
+      "resourceType": "az-storage-account",
+      "sourcePath": "terraform/az-storage-account",
+      "githubRepository": "az-plt-core-storage-account-tf-iac",
+      "azureRepository": "ado-az-storage-account",
+      "existingGitHubRepositories": [
+        "az-plt-core-storage-account-tf-iac"
+      ]
+    },
+    {
+      "resourceType": "az-virtual-network",
+      "sourcePath": "terraform/az-virtual-network",
+      "githubRepository": "az-plt-core-virtual-network-tf-iac",
+      "branch": "main",
+      "azureRepository": "ado-az-virtual-network",
+      "existingGitHubRepositories": [
+        "az-plt-core-virtual-network-tf-iac"
+      ]
+    }
+  ]
+}

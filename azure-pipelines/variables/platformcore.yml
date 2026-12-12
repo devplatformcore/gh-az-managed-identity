@@ -1,0 +1,13 @@
+variables:
+  - group: PlatformCoreLZ
+  - group: AgentInfo
+  - group: DevTerraformBackend
+  - group: DevOps
+  - name: feedName
+    value: $(universalFeed)
+  - name: azureServiceConnection
+    value: $(serviceConnection)
+  - name: githubServiceConnection
+    value: SPN-GITHUB-PLATFORMCORE-01
+  - name: azureDevOpsAccessToken
+    value: $(DevOps-PAT)

@@ -1,0 +1,64 @@
+trigger:
+  branches:
+    include:
+      - local
+
+pr: none
+
+variables:
+  - template: variables/platformcore.yml
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: true
+
+  - task: PowerShell@2
+    displayName: Mirror common GitHub repository to Azure Repos
+    inputs:
+      targetType: inline
+      pwsh: true
+      script: |
+        $ErrorActionPreference = 'Stop'
+        $repositoryMap = Get-Content -LiteralPath 'repository-map.json' -Raw | ConvertFrom-Json
+        $branch = [string]$repositoryMap.branch
+        $repositoryName = [string]$repositoryMap.centralRepository.azureRepos.name
+        $remoteUrl = "$(System.CollectionUri)/$([Uri]::EscapeDataString('$(System.TeamProject)'))/_git/$([Uri]::EscapeDataString($repositoryName))"
+        $encodedToken = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(":$(azureDevOpsAccessToken)"))
+        $priorCount = $env:GIT_CONFIG_COUNT
+        $priorKey = $env:GIT_CONFIG_KEY_0
+        $priorValue = $env:GIT_CONFIG_VALUE_0
+        $env:GIT_CONFIG_COUNT = '1'
+        $env:GIT_CONFIG_KEY_0 = 'http.extraheader'
+        $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: Basic $encodedToken"
+        try {
+          git push $remoteUrl "HEAD:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to mirror the common repository to Azure Repos '$repositoryName'."
+          }
+        }
+        finally {
+          if ($null -eq $priorCount) {
+            Remove-Item Env:\GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
+          }
+          else {
+            $env:GIT_CONFIG_COUNT = $priorCount
+          }
+          if ($null -eq $priorKey) {
+            Remove-Item Env:\GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue
+          }
+          else {
+            $env:GIT_CONFIG_KEY_0 = $priorKey
+          }
+          if ($null -eq $priorValue) {
+            Remove-Item Env:\GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+          }
+          else {
+            $env:GIT_CONFIG_VALUE_0 = $priorValue
+          }
+        }
+    env:
+      AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)

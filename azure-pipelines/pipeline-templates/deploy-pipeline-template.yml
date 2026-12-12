@@ -1,0 +1,340 @@
+parameters:
+  - name: deploymentMode
+    type: string
+    values:
+      - all
+      - resource
+  - name: resourceType
+    type: string
+  - name: environment
+    type: string
+  - name: feedName
+    type: string
+  - name: azureServiceConnection
+    type: string
+stages:
+  - stage: TerraformApply
+    displayName: Terraform init, validate, plan, and apply
+    dependsOn: TerraformBackendInitialize
+    condition: succeeded()
+    jobs:
+      - job: Apply
+        timeoutInMinutes: 180
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - task: PowerShell@2
+            displayName: Validate deployment mode and resource selection
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                $mode = '${{ parameters.deploymentMode }}'
+                $resourceType = '${{ parameters.resourceType }}'
+
+                if ($mode -eq 'all') {
+                  Write-Host 'All-resource mode selected; all mapped Terraform resources will be processed.'
+                }
+                elseif ($mode -eq 'resource') {
+                  if ([string]::IsNullOrWhiteSpace($resourceType)) {
+                    throw 'A Terraform resource must be selected when deployment mode is resource.'
+                  }
+                  Write-Host "Resource mode selected: $resourceType"
+                }
+                else {
+                  throw "Unsupported Terraform deployment mode '$mode'."
+                }
+
+          - task: Bash@3
+            displayName: Install Azure DevOps CLI extension
+            inputs:
+              targetType: inline
+              script: |
+                if ! az extension show --name azure-devops --only-show-errors >/dev/null 2>&1; then
+                  az extension add --name azure-devops --only-show-errors
+                fi
+
+          - task: PowerShell@2
+            displayName: Check required common and resource repositories
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                $arguments = @{
+                  Organization = '$(System.CollectionUri)'
+                  Project = '$(System.TeamProject)'
+                }
+                if ('${{ parameters.deploymentMode }}' -eq 'resource') {
+                  $arguments.ResourceType = '${{ parameters.resourceType }}'
+                }
+                $arguments.CreateMissing = $true
+                & ./scripts/check-repository-catalog.ps1 @arguments
+            env:
+              AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+              GH_TOKEN: $(githubToken)
+              GITHUB_TOKEN: $(githubToken)
+
+          - ${{ if eq(parameters.deploymentMode, 'resource') }}:
+            - task: PowerShell@2
+              displayName: Download and verify published resource version
+              inputs:
+                targetType: inline
+                pwsh: true
+                script: |
+                  $ErrorActionPreference = 'Stop'
+                  $resourceType = '${{ parameters.resourceType }}'
+                  $metadataPath = Join-Path (Join-Path '$(Build.SourcesDirectory)/terraform' $resourceType) 'metadata.json'
+                  if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+                    throw "Resource metadata was not found at '$metadataPath'."
+                  }
+                  $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+                  if ([string]::IsNullOrWhiteSpace([string]$metadata.version)) {
+                    throw "Resource metadata '$metadataPath' does not contain a version."
+                  }
+                  & ./scripts/download-universal-packages.ps1 `
+                    -ResourceType $resourceType `
+                    -Version ([string]$metadata.version) `
+                    -Environment "${{ parameters.environment }}" `
+                    -Organization '$(System.CollectionUri)' `
+                    -Project '$(System.TeamProject)' `
+                    -Feed '${{ parameters.feedName }}' `
+                    -DestinationPath '$(Pipeline.Workspace)/release-manifest' `
+                    -CatalogRootPath '$(Build.SourcesDirectory)/terraform' `
+                    -Force
+                  if ($LASTEXITCODE -ne 0) {
+                    throw "Release verification failed for '$resourceType'."
+                  }
+              env:
+                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+
+          - ${{ if eq(parameters.deploymentMode, 'all') }}:
+            - task: PowerShell@2
+              displayName: Download and verify published manifests for all resources
+              inputs:
+                targetType: inline
+                pwsh: true
+                script: |
+                  $ErrorActionPreference = 'Stop'
+                  $repositoryMap = Get-Content -LiteralPath '$(Build.SourcesDirectory)/repository-map.json' -Raw | ConvertFrom-Json
+                  $resourceTypes = @($repositoryMap.resources | ForEach-Object { [string]$_.resourceType })
+                  if ($resourceTypes.Count -eq 0) {
+                    throw 'No mapped resources were found for all-resource deployment.'
+                  }
+                  foreach ($resourceType in $resourceTypes) {
+                    $metadataPath = Join-Path (Join-Path '$(Build.SourcesDirectory)/terraform' $resourceType) 'metadata.json'
+                    if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+                      throw "Resource metadata was not found at '$metadataPath'."
+                    }
+                    $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+                    & ./scripts/download-universal-packages.ps1 `
+                      -ResourceType $resourceType `
+                      -Version ([string]$metadata.version) `
+                      -Environment "${{ parameters.environment }}" `
+                      -Organization '$(System.CollectionUri)' `
+                      -Project '$(System.TeamProject)' `
+                      -Feed '${{ parameters.feedName }}' `
+                      -DestinationPath (Join-Path '$(Pipeline.Workspace)/release-manifest' $resourceType) `
+                       -CatalogRootPath '$(Build.SourcesDirectory)/terraform' `
+                       -Force
+                    if ($LASTEXITCODE -ne 0) {
+                      throw "Release verification failed for '$resourceType'."
+                    }
+                  }
+              env:
+                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+
+          - ${{ if or(eq(parameters.deploymentMode, 'resource'), eq(parameters.deploymentMode, 'all')) }}:
+            - task: PublishPipelineArtifact@1
+              displayName: Preserve verified release manifests for deletion stage
+              inputs:
+                targetPath: $(Pipeline.Workspace)/release-manifest
+                artifact: release-manifest
+
+          - ${{ if eq(parameters.deploymentMode, 'resource') }}:
+            - task: PowerShell@2
+              displayName: Check out selected resource repository branch
+              inputs:
+                targetType: filePath
+                filePath: scripts/checkout-resource-repository.ps1
+                pwsh: true
+                arguments: >
+                  -ResourceType "${{ parameters.resourceType }}"
+                  -Organization "$(System.CollectionUri)"
+                  -Project "$(System.TeamProject)"
+                  -DestinationPath "$(Pipeline.Workspace)/resource-source"
+              env:
+                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+
+          - task: TerraformInstaller@1
+            displayName: Install Terraform
+            inputs:
+              terraformVersion: latest
+
+          - task: AzureCLI@2
+            displayName: Apply Terraform; destroy automatically if apply fails
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                $mode = '${{ parameters.deploymentMode }}'
+                if ($mode -eq 'all') {
+                  $allDeployArguments = @{
+                    TerraformRoot = '$(Build.SourcesDirectory)/terraform'
+                    Environment = '${{ parameters.environment }}'
+                    ResourceGroupName = 'rg-tf-backend-platformcore'
+                    StorageAccountName = 'platformcorestgbackend'
+                    ContainerName = 'tfstate'
+                    RepositoryMapPath = '$(Build.SourcesDirectory)/repository-map.json'
+                    Apply = $true
+                    DestroyOnApplyFailure = $true
+                  }
+                  & ./scripts/deploy-terraform-resources.ps1 @allDeployArguments
+                }
+                else {
+                  $deployArguments = @{
+                    TerraformDirectory = Join-Path '$(Pipeline.Workspace)/resource-source/terraform' '${{ parameters.resourceType }}'
+                    DeploymentMode = 'resource'
+                    Environment = '${{ parameters.environment }}'
+                    ResourceGroupName = 'rg-tf-backend-platformcore'
+                    StorageAccountName = 'platformcorestgbackend'
+                    ContainerName = 'tfstate'
+                    RepositoryMapPath = '$(Build.SourcesDirectory)/repository-map.json'
+                    CatalogRootPath = '$(Build.SourcesDirectory)/terraform'
+                    ResourceType = '${{ parameters.resourceType }}'
+                    Apply = $true
+                    DestroyOnApplyFailure = $true
+                  }
+                  & ./scripts/deploy-terraform-resource.ps1 @deployArguments
+                }
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Terraform deployment failed with exit code $LASTEXITCODE."
+                }
+  - stage: DeleteApproval
+    displayName: Manual decision to delete Terraform resources
+    dependsOn: TerraformApply
+    condition: succeeded()
+    jobs:
+      - job: AwaitDeleteApproval
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@0
+            timeoutInMinutes: 1440
+            inputs:
+              notifyUsers: ''
+              instructions: 'Approve to run terraform destroy for the selected deployment. Reject to retain the applied resources.'
+              onTimeout: reject
+
+  - stage: TerraformDelete
+    displayName: Delete approved Terraform resources
+    dependsOn: DeleteApproval
+    condition: succeeded()
+    jobs:
+      - job: Destroy
+        timeoutInMinutes: 180
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - ${{ if or(eq(parameters.deploymentMode, 'resource'), eq(parameters.deploymentMode, 'all')) }}:
+            - task: DownloadPipelineArtifact@2
+              displayName: Reuse verified release manifests
+              inputs:
+                buildType: current
+                artifactName: release-manifest
+                targetPath: $(Pipeline.Workspace)/release-manifest
+
+          - ${{ if eq(parameters.deploymentMode, 'resource') }}:
+            - task: PowerShell@2
+              displayName: Check out selected resource repository branch
+              inputs:
+                targetType: filePath
+                filePath: scripts/checkout-resource-repository.ps1
+                pwsh: true
+                arguments: >
+                  -ResourceType "${{ parameters.resourceType }}"
+                  -Organization "$(System.CollectionUri)"
+                  -Project "$(System.TeamProject)"
+                  -DestinationPath "$(Pipeline.Workspace)/resource-source"
+              env:
+                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+
+          - task: TerraformInstaller@1
+            displayName: Install Terraform
+            inputs:
+              terraformVersion: latest
+
+          - task: AzureCLI@2
+            displayName: Run approved terraform destroy
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                $mode = '${{ parameters.deploymentMode }}'
+                if ($mode -eq 'all') {
+                  $allDestroyArguments = @{
+                    TerraformRoot = '$(Build.SourcesDirectory)/terraform'
+                    Environment = '${{ parameters.environment }}'
+                    ResourceGroupName = 'rg-tf-backend-platformcore'
+                    StorageAccountName = 'platformcorestgbackend'
+                    ContainerName = 'tfstate'
+                    RepositoryMapPath = '$(Build.SourcesDirectory)/repository-map.json'
+                    Destroy = $true
+                  }
+                  & ./scripts/deploy-terraform-resources.ps1 @allDestroyArguments
+                }
+                else {
+                  $destroyArguments = @{
+                    TerraformDirectory = Join-Path '$(Pipeline.Workspace)/resource-source/terraform' '${{ parameters.resourceType }}'
+                    DeploymentMode = 'resource'
+                    Environment = '${{ parameters.environment }}'
+                    ResourceGroupName = 'rg-tf-backend-platformcore'
+                    StorageAccountName = 'platformcorestgbackend'
+                    ContainerName = 'tfstate'
+                    RepositoryMapPath = '$(Build.SourcesDirectory)/repository-map.json'
+                    CatalogRootPath = '$(Build.SourcesDirectory)/terraform'
+                    ResourceType = '${{ parameters.resourceType }}'
+                    Destroy = $true
+                  }
+                  & ./scripts/deploy-terraform-resource.ps1 @destroyArguments
+                }
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Terraform destroy failed with exit code $LASTEXITCODE."
+                }
+
+  - stage: TerraformBackendCleanup
+    displayName: Delete Terraform state backend
+    dependsOn:
+      - TerraformDelete
+    condition: always()
+    jobs:
+      - job: CleanupBackend
+        displayName: Delete tfstate container and backend storage account
+        condition: always()
+        pool: $(DockerUbuntuAgentPool)
+        steps:
+          - checkout: self
+            condition: always()
+
+          - task: AzureCLI@2
+            name: BackendCleanupDetails
+            displayName: Delete Terraform backend resources
+            condition: always()
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                $ErrorActionPreference = 'Stop'
+                ./scripts/backend-cleanup.ps1 `
+                  -ResourceGroupName 'rg-tf-backend-platformcore' `
+                  -StorageAccountName 'platformcorestgbackend' `
+                  -ContainerName 'tfstate' `
+                  -Force

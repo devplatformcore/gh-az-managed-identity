@@ -1,0 +1,56 @@
+trigger:
+  batch: true
+  branches:
+    include:
+      - local
+  paths:
+    include:
+      - terraform/**
+      - repository-map.json
+      - scripts/**
+      - azure-pipelines/**
+
+pr: none
+
+variables:
+  - template: variables/platformcore.yml
+
+parameters:
+  - name: githubServiceConnection
+    displayName: GitHub service connection
+    type: string
+    default: SPN-GITHUB-PLATFORMCORE-01
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: true
+
+  - task: Bash@3
+    displayName: Install Azure DevOps CLI extension
+    inputs:
+      targetType: inline
+      script: |
+        if ! az extension show --name azure-devops --only-show-errors >/dev/null 2>&1; then
+          az extension add --name azure-devops --only-show-errors
+        fi
+
+  - task: PowerShell@2
+    displayName: Discover resources and create GitHub/Azure Repos
+    inputs:
+      targetType: filePath
+      filePath: scripts/provision-resource-repositories.ps1
+      pwsh: true
+      arguments: >
+        -Organization "$(System.CollectionUri)"
+        -Project "$(System.TeamProject)"
+        -GitHubServiceConnection "${{ parameters.githubServiceConnection }}"
+        -GitHubToken "$(githubToken)"
+        -PushCatalog
+    env:
+      AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+      GH_TOKEN: $(githubToken)
+      GITHUB_TOKEN: $(githubToken)
