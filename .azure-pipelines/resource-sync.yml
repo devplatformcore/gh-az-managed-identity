@@ -1,0 +1,45 @@
+trigger:
+  branches:
+    include:
+      - local
+
+pr: none
+
+resources:
+  repositories:
+    - repository: common
+      type: github
+      name: devplatformcore/az-aks-platformcore-lz-tf-iac
+      endpoint: SPN-GITHUB-PLATFORMCORE-01
+      ref: refs/heads/local
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - checkout: self
+    persistCredentials: true
+    path: resource
+
+  - checkout: common
+    persistCredentials: true
+    path: common
+
+  - task: PowerShell@2
+    displayName: Synchronize resource source to common and Azure Repos
+    inputs:
+      targetType: inline
+      pwsh: true
+      script: |
+        $resourcePath = Join-Path $env:PIPELINE_WORKSPACE 'resource'
+        $commonPath = Join-Path $env:PIPELINE_WORKSPACE 'common'
+        $resourceConfigPath = Join-Path (Join-Path $resourcePath 'terraform') 'az-managed-identity'
+        $metadata = Get-Content -LiteralPath (Join-Path $resourceConfigPath 'metadata.json') -Raw | ConvertFrom-Json
+        & (Join-Path $commonPath 'scripts/sync-resource-repository.ps1') `
+          -ResourceType $metadata.name `
+          -ResourceRepositoryPath $resourcePath `
+          -CommonRepositoryPath $commonPath `
+          -AzureOrganization '$(System.CollectionUri)' `
+          -AzureProject '$(System.TeamProject)'
+    env:
+      AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
