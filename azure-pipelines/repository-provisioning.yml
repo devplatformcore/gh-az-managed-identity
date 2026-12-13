@@ -19,7 +19,7 @@ parameters:
   - name: githubServiceConnection
     displayName: GitHub service connection
     type: string
-    default: SPN-GITHUB-PLATFORMCORE-01
+    default: SPN-PLTCORE-GITHUB-01
 
 pool:
   vmImage: ubuntu-latest
