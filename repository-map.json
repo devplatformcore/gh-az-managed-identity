@@ -52,6 +52,14 @@
       "existingGitHubRepositories": [
         "az-plt-core-virtual-network-tf-iac"
       ]
+    },
+    {
+      "resourceType": "az-ai-cognitive-account",
+      "sourcePath": "terraform/az-ai-cognitive-account",
+      "githubRepository": "",
+      "azureRepository": "",
+      "existingGitHubRepositories": [],
+      "dependencies": []
     }
   ]
 }

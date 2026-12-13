@@ -59,6 +59,78 @@ stages:
                 fi
 
           - task: PowerShell@2
+            displayName: 'Discover and Synchronize Terraform Resources'
+            inputs:
+              targetType: 'inline'
+              pwsh: true
+              errorActionPreference: 'stop'
+              script: |
+                $ErrorActionPreference = 'Stop'
+                $repoRoot = "$(Build.SourcesDirectory)"
+                $scriptPath = Join-Path $repoRoot "scripts/sync-terraform-resources.ps1"
+                if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+                    throw "Synchronization script not found: $scriptPath"
+                }
+                Write-Host "Starting Terraform resource synchronization..."
+                # Execute the PowerShell script.
+                try {
+                    & $scriptPath `
+                        -TerraformRoot "terraform" `
+                        -RepositoryMapPath (Join-Path $repoRoot "repository-map.json") `
+                        -BuildYamlPath "azure-pipelines/build.yml" `
+                        -DeployYamlPath "azure-pipelines/deploy.yml" `
+                        -Apply
+                    if ($?) {
+                        Write-Host "Terraform resource synchronization completed."
+                    }
+                    else {
+                        throw "Synchronization script returned an unsuccessful status."
+                    }
+                }
+                catch {
+                    Write-Error "Synchronization failed: $($_.Exception.Message)"
+                    throw
+                }
+                # Git operations.
+                Set-Location $repoRoot
+                git config user.name "Azure DevOps Automation"
+                git config user.email "azure-devops@users.noreply.github.com"
+                git add -- `
+                    azure-pipelines/build.yml `
+                    azure-pipelines/deploy.yml `
+                    repository-map.json
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Git add failed."
+                }
+                git diff --cached --quiet
+                if ($LASTEXITCODE -eq 1) {
+                    Write-Host "Changes detected. Committing..."
+                    git commit -m "chore: synchronize Terraform resources [skip ci]"
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Git commit failed."
+                    }
+                    $branch = "$(Build.SourceBranch)"
+                    if (-not $branch.StartsWith("refs/heads/")) {
+                        throw "Cannot push from non-branch ref: $branch"
+                    }
+                    $branchName = $branch.Substring("refs/heads/".Length)
+                    git -c "http.extraheader=AUTHORIZATION: bearer $env:SYSTEM_ACCESSTOKEN" `
+                        push origin "HEAD:refs/heads/$branchName"
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Git push failed."
+                    }
+                    Write-Host "Changes successfully pushed."
+                }
+                elseif ($LASTEXITCODE -eq 0) {
+                    Write-Host "No changes detected. Repository is synchronized."
+                }
+                else {
+                    throw "Unable to check Git changes."
+                }
+            env:
+              AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+
+          - task: PowerShell@2
             displayName: Check common and independent repository existence
             inputs:
               targetType: inline
@@ -79,6 +151,7 @@ stages:
               GITHUB_TOKEN: $(githubToken)
 
           - ${{ if eq(parameters.deploymentMode, 'resource') }}:
+
             - task: PowerShell@2
               displayName: Check out the selected Azure Repos resource branch
               inputs:
@@ -92,81 +165,6 @@ stages:
                   -DestinationPath "$(Pipeline.Workspace)/resource-source"
               env:
                 AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
-
-
-          - task: PowerShell@2
-            displayName: 'Discover and Synchronize Terraform Resources'
-            inputs:
-              targetType: 'inline'
-              pwsh: true
-              errorActionPreference: 'stop'
-              script: |
-                $ErrorActionPreference = 'Stop'
-
-                $scriptPath = "$(Build.SourcesDirectory)/scripts/sync-terraform-resources.ps1"
-
-                if (-not (Test-Path $scriptPath)) {
-                    throw "Synchronization script not found: $scriptPath"
-                }
-
-                Write-Host "Starting Terraform resource synchronization..."
-
-                # Step 1: Discover and update resource configurations.
-                & $scriptPath `
-                    -TerraformRoot "terraform" `
-                    -RepositoryMapPath "$(Build.SourcesDirectory)/repository-map.json" `
-                    -BuildYamlPath "azure-pipelines/build.yml" `
-                    -DeployYamlPath "azure-pipelines/deploy.yml" `
-                    -Apply
-
-                if ($LASTEXITCODE -ne 0) {
-                    throw "Terraform resource synchronization failed."
-                }
-
-                # Step 2: Check for changes.
-                Set-Location "$(Build.SourcesDirectory)"
-
-                git config user.name "Azure DevOps Automation"
-                git config user.email "azure-devops@users.noreply.github.com"
-
-                git add -- `
-                    azure-pipelines/build.yml `
-                    azure-pipelines/deploy.yml `
-                    repository-map.json
-
-                if (-not (git diff --cached --quiet)) {
-
-                    Write-Host "Changes detected. Committing updates..."
-
-                    git commit -m "chore: synchronize Terraform resource definitions"
-
-                    if ($LASTEXITCODE -ne 0) {
-                        throw "Git commit failed."
-                    }
-
-                    # Push to the branch that triggered this pipeline.
-                    $branch = "$(Build.SourceBranch)"
-
-                    if (-not $branch.StartsWith("refs/heads/")) {
-                        throw "Cannot push changes from non-branch ref: $branch"
-                    }
-
-                    $branchName = $branch.Substring("refs/heads/".Length)
-
-                    git -c "http.extraheader=AUTHORIZATION: bearer $env:AZURE_DEVOPS_EXT_PAT" `
-                        push origin "HEAD:refs/heads/$branchName"
-
-                    if ($LASTEXITCODE -ne 0) {
-                        throw "Git push failed."
-                    }
-
-                    Write-Host "Terraform resource changes successfully pushed."
-                }
-                else {
-                    Write-Host "No changes detected. Repository is already synchronized."
-                }
-            env:
-              AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
 
           - task: TerraformInstaller@1
             displayName: Install Terraform
