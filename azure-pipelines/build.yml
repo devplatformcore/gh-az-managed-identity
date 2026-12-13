@@ -1,8 +1,8 @@
 trigger: 
   branches:
     include:
-      - local
-      
+      - none
+
 pr: none
 
 pool: $(DockerUbuntuAgentPool)
