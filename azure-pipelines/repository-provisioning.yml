@@ -1,8 +1,10 @@
 trigger:
-  batch: true
   branches:
     include:
       - local
+      - feature
+      - main
+
   paths:
     include:
       - terraform/**
@@ -10,7 +12,6 @@ trigger:
       - scripts/**
       - azure-pipelines/**
 
-pr: none
 
 variables:
   - template: variables/platformcore.yml

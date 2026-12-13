@@ -1,45 +1,118 @@
+# Resource repository synchronization pipeline
+# Location: .azure-pipelines/resource-sync.yml
+
 trigger:
   branches:
     include:
       - local
+      - feature
+      - main
 
 pr: none
-
-resources:
-  repositories:
-    - repository: common
-      type: github
-      name: devplatformcore/az-aks-platformcore-lz-tf-iac
-      endpoint: SPN-GITHUB-PLATFORMCORE-01
-      ref: refs/heads/local
 
 pool:
   vmImage: ubuntu-latest
 
+variables:
+  - template: ../variables/platformcore.yml
+
+parameters:
+  - name: resourceType
+    displayName: Terraform resource type
+    type: string
+    default: ''
+
+  - name: commonRepositoryPath
+    displayName: Common repository path
+    type: string
+    default: ''
+
+  - name: azureOrganization
+    displayName: Azure DevOps organization URL
+    type: string
+    default: ''
+
+  - name: azureProject
+    displayName: Azure DevOps project
+    type: string
+    default: ''
+
 steps:
   - checkout: self
+    fetchDepth: 0
     persistCredentials: true
-    path: resource
+    clean: true
 
-  - checkout: common
-    persistCredentials: true
-    path: common
+  - task: Bash@3
+    displayName: Install Azure DevOps CLI extension
+    inputs:
+      targetType: inline
+      script: |
+        set -e
+
+        if ! az extension show --name azure-devops --only-show-errors >/dev/null 2>&1; then
+          az extension add --name azure-devops --only-show-errors
+        fi
 
   - task: PowerShell@2
-    displayName: Synchronize resource source to common and Azure Repos
+    displayName: Validate synchronization parameters
     inputs:
       targetType: inline
       pwsh: true
       script: |
-        $resourcePath = Join-Path $env:PIPELINE_WORKSPACE 'resource'
-        $commonPath = Join-Path $env:PIPELINE_WORKSPACE 'common'
-        $resourceConfigPath = Join-Path (Join-Path $resourcePath 'terraform') 'az-managed-identity'
-        $metadata = Get-Content -LiteralPath (Join-Path $resourceConfigPath 'metadata.json') -Raw | ConvertFrom-Json
-        & (Join-Path $commonPath 'scripts/sync-resource-repository.ps1') `
-          -ResourceType $metadata.name `
-          -ResourceRepositoryPath $resourcePath `
-          -CommonRepositoryPath $commonPath `
-          -AzureOrganization '$(System.CollectionUri)' `
-          -AzureProject '$(System.TeamProject)'
+        $ErrorActionPreference = 'Stop'
+
+        $resourceType = '${{ parameters.resourceType }}'
+        $commonRepositoryPath = '${{ parameters.commonRepositoryPath }}'
+        $azureOrganization = '${{ parameters.azureOrganization }}'
+        $azureProject = '${{ parameters.azureProject }}'
+
+        if ([string]::IsNullOrWhiteSpace($resourceType)) {
+          throw 'The resourceType parameter is required.'
+        }
+
+        if ([string]::IsNullOrWhiteSpace($commonRepositoryPath)) {
+          throw 'The commonRepositoryPath parameter is required.'
+        }
+
+        if ([string]::IsNullOrWhiteSpace($azureOrganization)) {
+          throw 'The azureOrganization parameter is required.'
+        }
+
+        if ([string]::IsNullOrWhiteSpace($azureProject)) {
+          throw 'The azureProject parameter is required.'
+        }
+
+        Write-Host "Resource type: $resourceType"
+        Write-Host "Common repository: $commonRepositoryPath"
+        Write-Host "Azure organization: $azureOrganization"
+        Write-Host "Azure project: $azureProject"
+
+  - task: PowerShell@2
+    displayName: Synchronize resource repository with Azure Repos
+    inputs:
+      targetType: filePath
+      filePath: scripts/sync-resource-repository.ps1
+      pwsh: true
+      arguments: >
+        -ResourceType "${{ parameters.resourceType }}"
+        -ResourceRepositoryPath "$(Build.SourcesDirectory)"
+        -CommonRepositoryPath "${{ parameters.commonRepositoryPath }}"
+        -AzureOrganization "${{ parameters.azureOrganization }}"
+        -AzureProject "${{ parameters.azureProject }}"
     env:
-      AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+      AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+  - task: PowerShell@2
+    displayName: Verify synchronization completion
+    inputs:
+      targetType: inline
+      pwsh: true
+      script: |
+        $ErrorActionPreference = 'Stop'
+
+        Write-Host 'Resource repository synchronization completed successfully.'
+        Write-Host "Repository: $(Build.Repository.Name)"
+        Write-Host "Branch: $(Build.SourceBranch)"
+        Write-Host "Commit: $(Build.SourceVersion)"

@@ -1,31 +1,70 @@
+
 parameters:
   - name: deploymentMode
     type: string
     values:
       - all
       - resource
+
   - name: resourceType
     type: string
+    default: ''
+
   - name: environment
     type: string
+
   - name: feedName
     type: string
+
   - name: azureServiceConnection
     type: string
-    
+
+  # Enable only when repository provisioning is required.
+  - name: provisionRepositories
+    type: boolean
+    default: false
+
 stages:
   - stage: TerraformBuild
     displayName: Check repositories and run Terraform plan
     dependsOn: TerraformBackendInitialize
     condition: succeeded()
+
     jobs:
       - job: Build
         pool:
           vmImage: ubuntu-latest
+
         steps:
           - checkout: self
+            clean: true
             fetchDepth: 0
             persistCredentials: true
+
+          # --------------------------------------------------
+          # 1. Provision Resource Repositories (Optional)
+          # --------------------------------------------------
+
+          - ${{ if eq(parameters.provisionRepositories, true) }}:
+            - task: PowerShell@2
+              displayName: 'Provision Resource Repositories'
+              inputs:
+                targetType: filePath
+                filePath: scripts/provision-resource-repositories.ps1
+                pwsh: true
+                arguments: >
+                  -Organization "$(System.CollectionUri)"
+                  -Project "$(System.TeamProject)"
+                  -GitHubToken "$(githubToken)"
+                  -PushCatalog
+              env:
+                AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+                GH_TOKEN: $(githubToken)
+                GITHUB_TOKEN: $(githubToken)
+
+          # --------------------------------------------------
+          # 2. Validate Deployment Mode
+          # --------------------------------------------------
 
           - task: PowerShell@2
             displayName: Validate deployment mode and resource selection
@@ -43,11 +82,40 @@ stages:
                   if ([string]::IsNullOrWhiteSpace($resourceType)) {
                     throw 'A Terraform resource must be selected when deployment mode is resource.'
                   }
+
                   Write-Host "Resource mode selected: $resourceType"
                 }
                 else {
                   throw "Unsupported Terraform deployment mode '$mode'."
                 }
+
+          # --------------------------------------------------
+          # 3. Fetch Latest Provisioned Catalog
+          # --------------------------------------------------
+
+          - task: PowerShell@2
+            displayName: Fetch the latest provisioned catalog
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                $branch = 'local'
+
+                & git fetch origin $branch
+
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Unable to fetch the latest common repository branch '$branch'."
+                }
+
+                & git checkout -B $branch "origin/$branch"
+
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Unable to check out the latest common repository branch '$branch'."
+                }
+
+          # --------------------------------------------------
+          # 4. Install Azure DevOps CLI Extension
+          # --------------------------------------------------
 
           - task: Bash@3
             displayName: Install Azure DevOps CLI extension
@@ -58,21 +126,28 @@ stages:
                   az extension add --name azure-devops --only-show-errors
                 fi
 
+          # --------------------------------------------------
+          # 5. Discover and Synchronize Terraform Resources
+          # --------------------------------------------------
+
           - task: PowerShell@2
             displayName: 'Discover and Synchronize Terraform Resources'
             inputs:
-              targetType: 'inline'
+              targetType: inline
               pwsh: true
-              errorActionPreference: 'stop'
+              errorActionPreference: stop
               script: |
                 $ErrorActionPreference = 'Stop'
+
                 $repoRoot = "$(Build.SourcesDirectory)"
                 $scriptPath = Join-Path $repoRoot "scripts/sync-terraform-resources.ps1"
+
                 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
                     throw "Synchronization script not found: $scriptPath"
                 }
+
                 Write-Host "Starting Terraform resource synchronization..."
-                # Execute the PowerShell script.
+
                 try {
                     & $scriptPath `
                         -TerraformRoot "terraform" `
@@ -80,45 +155,67 @@ stages:
                         -BuildYamlPath "azure-pipelines/build.yml" `
                         -DeployYamlPath "azure-pipelines/deploy.yml" `
                         -Apply
-                    if ($?) {
-                        Write-Host "Terraform resource synchronization completed."
-                    }
-                    else {
+
+                    if (-not $?) {
                         throw "Synchronization script returned an unsuccessful status."
                     }
+
+                    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+                        throw "Synchronization script failed with exit code $LASTEXITCODE."
+                    }
+
+                    Write-Host "Terraform resource synchronization completed."
                 }
                 catch {
                     Write-Error "Synchronization failed: $($_.Exception.Message)"
                     throw
                 }
-                # Git operations.
+
+                # Git operations
                 Set-Location $repoRoot
+
                 git config user.name "Azure DevOps Automation"
                 git config user.email "azure-devops@users.noreply.github.com"
+
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Unable to configure Git identity."
+                }
+
                 git add -- `
                     azure-pipelines/build.yml `
                     azure-pipelines/deploy.yml `
                     repository-map.json
+
                 if ($LASTEXITCODE -ne 0) {
                     throw "Git add failed."
                 }
+
                 git diff --cached --quiet
+
                 if ($LASTEXITCODE -eq 1) {
                     Write-Host "Changes detected. Committing..."
+
                     git commit -m "chore: synchronize Terraform resources [skip ci]"
+
                     if ($LASTEXITCODE -ne 0) {
                         throw "Git commit failed."
                     }
+
                     $branch = "$(Build.SourceBranch)"
+
                     if (-not $branch.StartsWith("refs/heads/")) {
                         throw "Cannot push from non-branch ref: $branch"
                     }
+
                     $branchName = $branch.Substring("refs/heads/".Length)
+
                     git -c "http.extraheader=AUTHORIZATION: bearer $env:SYSTEM_ACCESSTOKEN" `
                         push origin "HEAD:refs/heads/$branchName"
+
                     if ($LASTEXITCODE -ne 0) {
                         throw "Git push failed."
                     }
+
                     Write-Host "Changes successfully pushed."
                 }
                 elseif ($LASTEXITCODE -eq 0) {
@@ -129,6 +226,11 @@ stages:
                 }
             env:
               AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+          # --------------------------------------------------
+          # 6. Check Common and Independent Repository Existence
+          # --------------------------------------------------
 
           - task: PowerShell@2
             displayName: Check common and independent repository existence
@@ -140,18 +242,28 @@ stages:
                   Organization = '$(System.CollectionUri)'
                   Project = '$(System.TeamProject)'
                 }
+
                 if ('${{ parameters.deploymentMode }}' -eq 'resource') {
                   $arguments.ResourceType = '${{ parameters.resourceType }}'
                 }
+
                 $arguments.CreateMissing = $true
+
                 & ./scripts/check-repository-catalog.ps1 @arguments
+
+                if (-not $?) {
+                  throw 'Repository catalog validation failed.'
+                }
             env:
               AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
               GH_TOKEN: $(githubToken)
               GITHUB_TOKEN: $(githubToken)
 
-          - ${{ if eq(parameters.deploymentMode, 'resource') }}:
+          # --------------------------------------------------
+          # 7. Checkout Selected Azure Repos Resource Branch
+          # --------------------------------------------------
 
+          - ${{ if eq(parameters.deploymentMode, 'resource') }}:
             - task: PowerShell@2
               displayName: Check out the selected Azure Repos resource branch
               inputs:
@@ -166,10 +278,18 @@ stages:
               env:
                 AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
 
+          # --------------------------------------------------
+          # 8. Install Terraform
+          # --------------------------------------------------
+
           - task: TerraformInstaller@1
             displayName: Install Terraform
             inputs:
               terraformVersion: latest
+
+          # --------------------------------------------------
+          # 9. Initialize, Validate and Plan Terraform
+          # --------------------------------------------------
 
           - task: AzureCLI@2
             displayName: Initialize, validate, and plan Terraform
@@ -179,8 +299,11 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 $ErrorActionPreference = 'Stop'
+
                 $mode = '${{ parameters.deploymentMode }}'
+
                 if ($mode -eq 'all') {
+
                   $deployArguments = @{
                     TerraformRoot = '$(Build.SourcesDirectory)/terraform'
                     Environment = '${{ parameters.environment }}'
@@ -189,10 +312,15 @@ stages:
                     ContainerName = 'tfstate'
                     RepositoryMapPath = '$(Build.SourcesDirectory)/repository-map.json'
                   }
+
                   & ./scripts/deploy-terraform-resources.ps1 @deployArguments
                 }
                 else {
-                  $terraformDirectory = Join-Path '$(Pipeline.Workspace)/resource-source/terraform' '${{ parameters.resourceType }}'
+
+                  $terraformDirectory = Join-Path `
+                    '$(Pipeline.Workspace)/resource-source/terraform' `
+                    '${{ parameters.resourceType }}'
+
                   $deployArguments = @{
                     TerraformDirectory = $terraformDirectory
                     DeploymentMode = 'resource'
@@ -204,11 +332,17 @@ stages:
                     CatalogRootPath = '$(Build.SourcesDirectory)/terraform'
                     ResourceType = '${{ parameters.resourceType }}'
                   }
+
                   & ./scripts/deploy-terraform-resource.ps1 @deployArguments
                 }
+
                 if ($LASTEXITCODE -ne 0) {
                   throw "Terraform plan failed with exit code $LASTEXITCODE."
                 }
+
+          # --------------------------------------------------
+          # 10. Publish Resource Name/Version Manifests
+          # --------------------------------------------------
 
           - task: PowerShell@2
             displayName: Publish resource name/version manifests
@@ -217,40 +351,51 @@ stages:
               pwsh: true
               script: |
                 $arguments = @{
-                    ResourceRoot = 'terraform'
-                    Organization = '$(System.CollectionUri)'
-                    Project      = '$(System.TeamProject)'
-                    Feed         = '${{ parameters.feedName }}'
-                    CommitVersions = $true
-                    CommitVersionsToGitHub = $true
-                    GitHubToken  = '$(githubToken)'
-                    Force        = $true
+                  ResourceRoot = 'terraform'
+                  Organization = '$(System.CollectionUri)'
+                  Project = '$(System.TeamProject)'
+                  Feed = '${{ parameters.feedName }}'
+                  CommitVersions = $true
+                  CommitVersionsToGitHub = $true
+                  GitHubToken = '$(githubToken)'
+                  Force = $true
                 }
 
                 if ('${{ parameters.deploymentMode }}' -eq 'resource') {
-                    $arguments.ResourceType = '${{ parameters.resourceType }}'
+                  $arguments.ResourceType = '${{ parameters.resourceType }}'
                 }
 
                 & ./scripts/build-resource-packages.ps1 @arguments
 
                 if (-not $?) {
-                    throw 'Failed to publish resource name/version manifests.'
+                  throw 'Failed to publish resource name/version manifests.'
+                }
+
+                if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+                  throw "Resource package publishing failed with exit code $LASTEXITCODE."
                 }
             env:
               AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
               GH_TOKEN: $(githubToken)
               GITHUB_TOKEN: $(githubToken)
 
+  # ----------------------------------------------------------
+  # 11. Terraform Backend Cleanup
+  # ----------------------------------------------------------
+
   - stage: TerraformBackendCleanup
     displayName: Delete Terraform state backend
     dependsOn: TerraformBuild
     condition: always()
+
     jobs:
       - job: CleanupBackend
         displayName: Delete tfstate container and backend storage account
         condition: always()
+
         pool:
           vmImage: ubuntu-latest
+
         steps:
           - checkout: self
             condition: always()
@@ -265,9 +410,9 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 $ErrorActionPreference = 'Stop'
+
                 ./scripts/backend-cleanup.ps1 `
                   -ResourceGroupName 'rg-tf-backend-platformcore' `
                   -StorageAccountName 'platformcorestgbackend' `
                   -ContainerName 'tfstate' `
                   -Force
-

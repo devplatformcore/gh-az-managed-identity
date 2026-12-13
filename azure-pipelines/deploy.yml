@@ -1,7 +1,5 @@
-trigger:
+trigger: 
   branches:
-    include:
-      - local
     include:
       - feature
 pr: 
@@ -18,15 +16,20 @@ parameters:
   - name: deploymentMode
     displayName: Terraform deployment mode
     type: string
-    default: resource
+    default: all
     values:
+      - all
       - resource
   - name: resourceType
     displayName: Terraform resource (used only in resource mode)
     type: string
-    default: az-managed-identity
+    default: az-aks-cluster
     values:
+      - az-ai-cognitive-account
+      - az-aks-cluster
       - az-managed-identity
+      - az-storage-account
+      - az-virtual-network
   - name: environment
     displayName: Terraform environment
     type: string
@@ -74,4 +77,3 @@ stages:
       environment: ${{ parameters.environment }}
       feedName: $(feedName)
       azureServiceConnection: $(azureServiceConnection)
-

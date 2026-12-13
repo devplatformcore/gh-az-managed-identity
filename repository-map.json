@@ -14,14 +14,19 @@
   },
   "resources": [
     {
+      "resourceType": "az-ai-cognitive-account",
+      "sourcePath": "terraform/az-ai-cognitive-account",
+      "githubRepository": "az-ai-cognitive-account-iac",
+      "azureRepository": "ado-az-ai-cognitive-account",
+      "dependencies": [],
+      "existingGitHubRepositories": []
+    },
+    {
       "resourceType": "az-aks-cluster",
       "sourcePath": "terraform/az-aks-cluster",
       "githubRepository": "az-aks-cluster-iac",
       "azureRepository": "ado-az-aks-cluster",
-      "dependencies": [
-        "az-managed-identity",
-        "az-virtual-network"
-      ],
+      "dependencies": [],
       "existingGitHubRepositories": [
         "az-aks-cluster-iac",
         "az-plt-core-aks-tf-iac"
@@ -32,7 +37,8 @@
       "sourcePath": "terraform/az-managed-identity",
       "githubRepository": "gh-az-managed-identity",
       "azureRepository": "ado-az-managed-identity",
-      "existingGitHubRepositories": []
+      "existingGitHubRepositories": [],
+      "dependencies": []
     },
     {
       "resourceType": "az-storage-account",
@@ -41,24 +47,17 @@
       "azureRepository": "ado-az-storage-account",
       "existingGitHubRepositories": [
         "az-plt-core-storage-account-tf-iac"
-      ]
+      ],
+      "dependencies": []
     },
     {
       "resourceType": "az-virtual-network",
       "sourcePath": "terraform/az-virtual-network",
       "githubRepository": "az-plt-core-virtual-network-tf-iac",
-      "branch": "main",
       "azureRepository": "ado-az-virtual-network",
       "existingGitHubRepositories": [
         "az-plt-core-virtual-network-tf-iac"
-      ]
-    },
-    {
-      "resourceType": "az-ai-cognitive-account",
-      "sourcePath": "terraform/az-ai-cognitive-account",
-      "githubRepository": "",
-      "azureRepository": "",
-      "existingGitHubRepositories": [],
+      ],
       "dependencies": []
     }
   ]

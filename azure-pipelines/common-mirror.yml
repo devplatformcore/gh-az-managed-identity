@@ -1,9 +1,16 @@
-trigger:
-  branches:
-    include:
-      - local
-
+trigger: none
 pr: none
+
+resources:
+  pipelines:
+    - pipeline: buildPipeline
+      source: az-aks-platformcore-lz-tf-iac.Build
+      trigger:
+        branches:
+          include:
+            - local
+            - feature
+            - main
 
 variables:
   - template: variables/platformcore.yml
