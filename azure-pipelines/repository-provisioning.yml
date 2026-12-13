@@ -1,17 +1,15 @@
-trigger:
-  branches:
-    include:
-      - local
-      - feature
-      - main
+trigger: none
 
-  paths:
-    include:
-      - terraform/**
-      - repository-map.json
-      - scripts/**
-      - azure-pipelines/**
-
+resources:
+  pipelines:
+    - pipeline: buildPipeline
+      source: az-aks-platformcore-lz-tf-iac.Build
+      trigger:
+        branches:
+          include:
+            - local
+            - feature
+            - main
 
 variables:
   - template: /azure-pipelines/variables/platformcore.yml
