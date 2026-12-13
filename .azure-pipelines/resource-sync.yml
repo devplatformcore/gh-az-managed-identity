@@ -10,7 +10,7 @@ resources:
     - repository: common
       type: github
       name: devplatformcore/az-aks-platformcore-lz-tf-iac
-      endpoint: SPN-PLTCORE-GITHUB-01
+      endpoint: SPN-GITHUB-PLATFORMCORE-01
       ref: refs/heads/local
 
 pool:
