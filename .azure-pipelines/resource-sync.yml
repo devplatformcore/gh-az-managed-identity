@@ -14,7 +14,7 @@ pool:
   vmImage: ubuntu-latest
 
 variables:
-  - template: ../variables/platformcore.yml
+  - template: /azure-pipelines/variables/platformcore.yml
 
 parameters:
   - name: resourceType
