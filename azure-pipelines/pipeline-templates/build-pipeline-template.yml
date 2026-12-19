@@ -58,7 +58,7 @@ stages:
                   -GitHubToken "$(githubToken)"
                   -PushCatalog
               env:
-                AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
                 GH_TOKEN: $(githubToken)
                 GITHUB_TOKEN: $(githubToken)
 

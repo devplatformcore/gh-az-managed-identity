@@ -1,14 +1,20 @@
 # Resource repository synchronization pipeline
 # Location: .azure-pipelines/resource-sync.yml
 
-trigger:
-  branches:
-    include:
-      - local
-      - feature
-      - main
+trigger: none
 
 pr: none
+
+resources:
+  pipelines:
+    - pipeline: RepoProvisioningPipeline
+      source: platformcore-repository-provisioning
+      trigger:
+        branches:
+          include:
+            - local
+            - feature
+            - main
 
 pool:
   vmImage: ubuntu-latest
@@ -18,9 +24,15 @@ variables:
 
 parameters:
   - name: resourceType
-    displayName: Terraform resource type
+    displayName: Terraform resource (used only in resource mode)
     type: string
-    default: ''
+    default: az-aks-cluster
+    values:
+      - az-ai-cognitive-account
+      - az-aks-cluster
+      - az-managed-identity
+      - az-storage-account
+      - az-virtual-network
 
   - name: commonRepositoryPath
     displayName: Common repository path

@@ -7,7 +7,7 @@ variables:
     value: $(universalFeed)
   - name: azureServiceConnection
     value: $(serviceConnection)
-  - name: githubServiceConnection
+  - name: GitHubServiceConnection
     value: SPN-GITHUB-PLATFORMCORE-01
   - name: azureDevOpsAccessToken
     value: $(DevOps-PAT)

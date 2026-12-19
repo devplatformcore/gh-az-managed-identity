@@ -27,21 +27,168 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string] $GitHubServiceConnection
+    [string] $GitHubServiceConnection = 'SPN-GITHUB-PLATFORMCORE-01',
+
+    # Optional: GUID is preferable to name in production.
+    [Parameter()]
+    [string] $GitHubServiceConnectionId = '1288c300-5ca6-463e-a2cc-2cc09b835c52'
 )
 
 $ErrorActionPreference = 'Stop'
 
-# ------------------------------------------------------------
-# 1. Validate prerequisites
-# ------------------------------------------------------------
+# ============================================================
+# 1. HELPER FUNCTIONS
+# ============================================================
+
+function Write-Section {
+    param([string] $Message)
+
+    Write-Host ''
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host " $Message" -ForegroundColor Cyan
+    Write-Host "============================================================" -ForegroundColor Cyan
+}
+
+function Invoke-Az {
+
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Arguments,
+
+        [Parameter(Mandatory)]
+        [string] $ErrorMessage
+    )
+
+    $output = @(& az @Arguments 2>&1)
+    $exitCode = $LASTEXITCODE
+
+    $outputText = ($output | ForEach-Object {
+        $_.ToString()
+    }) -join [Environment]::NewLine
+
+    if ($exitCode -ne 0) {
+        throw @"
+$ErrorMessage
+
+Azure CLI exit code: $exitCode
+
+$outputText
+"@
+    }
+
+    return $outputText
+}
+
+function Convert-AzJson {
+
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Json,
+
+        [Parameter(Mandatory)]
+        [string] $Description
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Json)) {
+        throw "Empty Azure CLI response: $Description"
+    }
+
+    try {
+        return ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+    }
+    catch {
+        throw "Invalid JSON returned for ${Description}: $($_.Exception.Message)"
+    }
+}
+
+function Normalize-Repository {
+
+    param([string] $Repository)
+
+    $value = $Repository.Trim().TrimEnd('/')
+
+    $value = $value -replace '^https://github\.com/', ''
+    $value = $value -replace '^git@github\.com:', ''
+
+    if ($value.EndsWith('.git', [StringComparison]::OrdinalIgnoreCase)) {
+        $value = $value.Substring(0, $value.Length - 4)
+    }
+
+    if ($value -notmatch '^[^/]+/[^/]+$') {
+        throw "Invalid GitHub repository '$value'. Expected OWNER/REPOSITORY."
+    }
+
+    return $value
+}
+
+# ============================================================
+# 2. NORMALIZE INPUTS
+# ============================================================
+
+$Organization = $Organization.Trim().TrimEnd('/')
+$Project = $Project.Trim()
+$PipelineName = $PipelineName.Trim()
+$Branch = $Branch.Trim()
+$YamlPath = $YamlPath.Trim().Replace('\', '/')
+$GitHubServiceConnection = $GitHubServiceConnection.Trim()
+$GitHubServiceConnectionId = $GitHubServiceConnectionId.Trim()
+
+if ($Organization -notmatch '^https://dev\.azure\.com/[^/]+$') {
+    throw "Invalid Azure DevOps organization URL: '$Organization'."
+}
+
+if ($YamlPath.StartsWith('/')) {
+    throw "YAML path must be relative to the repository root."
+}
+
+if ($YamlPath -match '(^|/)\.\.(/|$)') {
+    throw "YAML path must not contain parent-directory traversal."
+}
+
+if ($YamlPath -notmatch '\.ya?ml$') {
+    throw "Invalid YAML file path: '$YamlPath'."
+}
+
+$GitHubRepository = Normalize-Repository $GitHubRepository
+
+# Normalize Git branch references.
+$Branch = $Branch -replace '^refs/heads/', ''
+
+if ([string]::IsNullOrWhiteSpace($Branch)) {
+    throw 'Branch cannot be empty.'
+}
+
+# ============================================================
+# 3. DISPLAY CONFIGURATION
+# ============================================================
+
+Write-Section 'AZURE DEVOPS PIPELINE REGISTRATION'
+
+Write-Host "Organization           : $Organization"
+Write-Host "Project                : $Project"
+Write-Host "Pipeline               : $PipelineName"
+Write-Host "GitHub repository      : $GitHubRepository"
+Write-Host "Branch                 : $Branch"
+Write-Host "YAML                   : $YamlPath"
+Write-Host "GitHub service connect.: $GitHubServiceConnection"
+
+if (-not [string]::IsNullOrWhiteSpace($GitHubServiceConnectionId)) {
+    Write-Host "Service connection ID  : $GitHubServiceConnectionId"
+}
+
+# ============================================================
+# 4. VALIDATE PREREQUISITES
+# ============================================================
+
+Write-Section 'VALIDATING PREREQUISITES'
 
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
-    throw 'Azure CLI is not installed or is not available in PATH.'
+    throw 'Azure CLI is not installed or unavailable in PATH.'
 }
 
 if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_EXT_PAT)) {
-    throw 'AZURE_DEVOPS_EXT_PAT must contain a valid Azure DevOps access token.'
+    throw 'AZURE_DEVOPS_EXT_PAT environment variable is missing.'
 }
 
 $extensionOutput = @(
@@ -55,158 +202,54 @@ if ($LASTEXITCODE -ne 0) {
     & az extension add --name azure-devops --only-show-errors
 
     if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to install the Azure DevOps CLI extension.'
+        throw 'Unable to install Azure DevOps CLI extension.'
     }
 }
 
-# Configure Azure DevOps CLI context.
-& az devops configure `
-    --defaults `
-    organization=$Organization `
-    project=$Project `
-    --only-show-errors
+Write-Host 'Azure CLI available.' -ForegroundColor Green
+Write-Host 'Azure DevOps PAT detected.' -ForegroundColor Green
+Write-Host 'Azure DevOps CLI extension available.' -ForegroundColor Green
 
-if ($LASTEXITCODE -ne 0) {
-    throw 'Unable to configure Azure DevOps CLI defaults.'
-}
+# ============================================================
+# 5. CONFIGURE AZURE DEVOPS CONTEXT
+# ============================================================
 
-# ------------------------------------------------------------
-# 2. Normalize input
-# ------------------------------------------------------------
+Write-Section 'CONFIGURING AZURE DEVOPS'
 
-$Organization = $Organization.Trim().TrimEnd('/')
-$Project = $Project.Trim()
-$PipelineName = $PipelineName.Trim()
-$Branch = $Branch.Trim()
-$YamlPath = $YamlPath.Trim().Replace('\', '/')
-$GitHubServiceConnection = $GitHubServiceConnection.Trim()
+Invoke-Az `
+    -Arguments @(
+        'devops'
+        'configure'
+        '--defaults'
+        "organization=$Organization"
+        "project=$Project"
+        '--only-show-errors'
+    ) `
+    -ErrorMessage 'Unable to configure Azure DevOps context.' |
+    Out-Null
 
-$GitHubRepository = $GitHubRepository.Trim().TrimEnd('/')
+Write-Host "Organization and project configured." -ForegroundColor Green
 
-if ($GitHubRepository -match '^https://github\.com/') {
-    $GitHubRepository = $GitHubRepository -replace '^https://github\.com/', ''
-}
+# ============================================================
+# 6. CHECK EXISTING PIPELINE
+# ============================================================
 
-if ($GitHubRepository.EndsWith('.git', [StringComparison]::OrdinalIgnoreCase)) {
-    $GitHubRepository = $GitHubRepository.Substring(
-        0,
-        $GitHubRepository.Length - 4
-    )
-}
+Write-Section 'CHECKING EXISTING PIPELINE'
 
-if ($GitHubRepository -notmatch '^[^/]+/[^/]+$') {
-    throw "Invalid GitHub repository '$GitHubRepository'. Expected OWNER/REPOSITORY."
-}
-
-if ($YamlPath.StartsWith('/')) {
-    throw "YAML path must be relative to the repository root: '$YamlPath'."
-}
-
-Write-Host ''
-Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ' AZURE DEVOPS PIPELINE REGISTRATION' -ForegroundColor Cyan
-Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host "Organization           : $Organization"
-Write-Host "Project                : $Project"
-Write-Host "Pipeline               : $PipelineName"
-Write-Host "GitHub repository      : $GitHubRepository"
-Write-Host "Branch                 : $Branch"
-Write-Host "YAML                   : $YamlPath"
-Write-Host "GitHub service connect.: $GitHubServiceConnection"
-Write-Host '============================================================' -ForegroundColor Cyan
-
-# ------------------------------------------------------------
-# 3. Azure CLI execution helper
-# ------------------------------------------------------------
-
-function Invoke-AzDevOps {
-
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [string[]] $Arguments,
-
-        [Parameter(Mandatory)]
-        [string] $ErrorMessage
-    )
-
-    $output = @(
-        & az @Arguments 2>&1
-    )
-
-    $exitCode = $LASTEXITCODE
-
-    $outputText = (
-        $output | ForEach-Object {
-            $_.ToString()
-        }
-    ) -join [Environment]::NewLine
-
-    if ($exitCode -ne 0) {
-
-        throw @"
-$ErrorMessage
-
-Azure CLI exit code: $exitCode
-
-$outputText
-"@
-    }
-
-    return $outputText
-}
-
-# ------------------------------------------------------------
-# 4. JSON conversion helper
-# ------------------------------------------------------------
-
-function ConvertFrom-AzJson {
-
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [AllowEmptyString()]
-        [string] $Json,
-
-        [Parameter(Mandatory)]
-        [string] $Description
-    )
-
-    if ([string]::IsNullOrWhiteSpace($Json)) {
-        throw "Azure CLI returned empty JSON for $Description."
-    }
-
-    try {
-        return ConvertFrom-Json -InputObject $Json -ErrorAction Stop
-    }
-    catch {
-        throw "Unable to parse Azure CLI $Description JSON: $($_.Exception.Message)"
-    }
-}
-
-# ------------------------------------------------------------
-# 5. Check whether pipeline already exists
-# ------------------------------------------------------------
-
-Write-Host ''
-Write-Host "Checking pipeline '$PipelineName'..." -ForegroundColor Cyan
-
-$pipelineOutput = Invoke-AzDevOps `
+$pipelineOutput = Invoke-Az `
     -Arguments @(
         'pipelines'
         'list'
-        '--org', $Organization
+        '--organization', $Organization
         '--project', $Project
         '--output', 'json'
         '--only-show-errors'
     ) `
-    -ErrorMessage "Unable to list pipelines in project '$Project'."
+    -ErrorMessage 'Unable to list Azure DevOps pipelines.'
 
-$pipelines = @(
-    ConvertFrom-AzJson `
-        -Json $pipelineOutput `
-        -Description 'pipeline list'
-)
+$pipelines = @(Convert-AzJson `
+    -Json $pipelineOutput `
+    -Description 'pipeline list')
 
 $existingPipelines = @(
     $pipelines | Where-Object {
@@ -215,46 +258,39 @@ $existingPipelines = @(
 )
 
 if ($existingPipelines.Count -gt 1) {
-    throw "Multiple pipelines named '$PipelineName' exist in '$Project'."
+    throw "Multiple pipelines named '$PipelineName' exist."
 }
 
 if ($existingPipelines.Count -eq 1) {
 
     $existingPipeline = $existingPipelines[0]
 
-    Write-Host ''
-    Write-Host "Pipeline '$PipelineName' already exists." -ForegroundColor Green
+    Write-Host "Pipeline already exists." -ForegroundColor Green
     Write-Host "Pipeline ID: $($existingPipeline.id)"
 
-    # Retrieve detailed configuration where available.
-    $pipelineDetailsOutput = Invoke-AzDevOps `
+    $detailsOutput = Invoke-Az `
         -Arguments @(
             'pipelines'
             'show'
             '--id', ([string]$existingPipeline.id)
-            '--org', $Organization
+            '--organization', $Organization
             '--project', $Project
             '--output', 'json'
             '--only-show-errors'
         ) `
-        -ErrorMessage "Unable to inspect existing pipeline '$PipelineName'."
+        -ErrorMessage 'Unable to inspect existing pipeline.'
 
-    $pipelineDetails = ConvertFrom-AzJson `
-        -Json $pipelineDetailsOutput `
-        -Description 'existing pipeline details'
+    $details = Convert-AzJson `
+        -Json $detailsOutput `
+        -Description 'pipeline details'
 
     $existingRepository = ''
 
-    if ($pipelineDetails.configuration -and
-        $pipelineDetails.configuration.repository) {
-
-        $existingRepository = [string]$pipelineDetails.configuration.repository.name
+    if ($details.configuration.repository.name) {
+        $existingRepository = [string]$details.configuration.repository.name
     }
-
-    if ([string]::IsNullOrWhiteSpace($existingRepository) -and
-        $pipelineDetails.repository) {
-
-        $existingRepository = [string]$pipelineDetails.repository.name
+    elseif ($details.repository.name) {
+        $existingRepository = [string]$details.repository.name
     }
 
     if (
@@ -262,181 +298,188 @@ if ($existingPipelines.Count -eq 1) {
         $existingRepository.TrimEnd('/') -ine $GitHubRepository
     ) {
         throw @"
-Pipeline '$PipelineName' already exists but references a different repository.
+Existing pipeline references a different repository.
 
 Expected: $GitHubRepository
 Actual:   $existingRepository
-
-Update or recreate the existing pipeline.
 "@
     }
 
-    Write-Host 'Existing pipeline found. Skipping creation.' -ForegroundColor Green
-    Write-Host 'No GitHub service connection validation is needed for an existing pipeline.'
+    Write-Host 'Existing pipeline is already registered.' -ForegroundColor Green
+    Write-Host 'Skipping pipeline creation.'
     return
 }
 
-Write-Host "Pipeline '$PipelineName' does not exist. Preparing creation." -ForegroundColor Yellow
+Write-Host "Pipeline does not exist. Continuing." -ForegroundColor Yellow
 
-# ------------------------------------------------------------
-# 6. Resolve GitHub service connection
-# ------------------------------------------------------------
+# ============================================================
+# 7. DISCOVER GITHUB SERVICE CONNECTIONS USING AZ CLI
+# ============================================================
 
-Write-Host ''
-Write-Host "Checking GitHub service connection '$GitHubServiceConnection'..." -ForegroundColor Cyan
+Write-Section 'DISCOVERING GITHUB SERVICE CONNECTION'
 
-$serviceConnectionOutput = Invoke-AzDevOps `
+Write-Host "Target project: $Project"
+Write-Host "Requested connection: $GitHubServiceConnection"
+
+$endpointOutput = Invoke-Az `
     -Arguments @(
         'devops'
         'service-endpoint'
         'list'
-        '--org', $Organization
+        '--organization', $Organization
         '--project', $Project
         '--output', 'json'
         '--only-show-errors'
     ) `
-    -ErrorMessage "Unable to list service connections in project '$Project'."
+    -ErrorMessage @"
+Unable to retrieve service connections.
+
+Check:
+- PAT validity and expiry.
+- PAT service endpoint read scope.
+- Identity permissions to view service connections.
+- Organization and project access.
+"@
 
 $serviceConnections = @(
-    ConvertFrom-AzJson `
-        -Json $serviceConnectionOutput `
+    Convert-AzJson `
+        -Json $endpointOutput `
         -Description 'service connection list'
 )
 
-# Accept either the exact connection name or its GUID.
-$matchedConnections = @(
-    $serviceConnections | Where-Object {
+Write-Host "Service connections returned: $($serviceConnections.Count)"
 
-        ([string]$_.name -ieq $GitHubServiceConnection) -or
-        ([string]$_.id -ieq $GitHubServiceConnection)
-    }
-)
+if ($serviceConnections.Count -eq 0) {
+    throw @"
+Azure DevOps returned zero service connections for this project.
 
-if ($matchedConnections.Count -eq 0) {
+Organization: $Organization
+Project: $Project
 
-    $availableConnections = @(
-        $serviceConnections | ForEach-Object {
+The requested connection cannot be validated.
 
-            $connectionName = [string]$_.name
-            $connectionType = [string]$_.type
-            $connectionId = [string]$_.id
+Please check:
 
-            "Name: $connectionName | Type: $connectionType | ID: $connectionId"
+1. Open Project Settings -> Service connections.
+2. Confirm SPN-GITHUB-PLATFORMCORE-01 exists in this project.
+3. If shared, confirm the connection is shared with this project.
+4. Check the PAT identity's View service connections permission.
+5. Check that AZURE_DEVOPS_EXT_PAT belongs to the intended identity.
+
+No pipeline was created.
+"@
+}
+
+Write-Host ''
+Write-Host 'Available service connections:' -ForegroundColor Cyan
+
+foreach ($connection in $serviceConnections) {
+    Write-Host (
+        "Name: {0} | Type: {1} | ID: {2} | Ready: {3}" -f
+        $connection.name,
+        $connection.type,
+        $connection.id,
+        $connection.isReady
+    )
+}
+
+# ============================================================
+# 8. MATCH SERVICE CONNECTION
+# ============================================================
+
+if (-not [string]::IsNullOrWhiteSpace($GitHubServiceConnectionId)) {
+
+    $matchedConnections = @(
+        $serviceConnections | Where-Object {
+            [string]$_.id -ieq $GitHubServiceConnectionId
         }
     )
 
-    if ($availableConnections.Count -eq 0) {
-        $availableConnectionsText = 'No service connections were returned for this project.'
+    if ($matchedConnections.Count -eq 0) {
+        throw "Service connection GUID '$GitHubServiceConnectionId' was not found in project '$Project'."
     }
-    else {
-        $availableConnectionsText = $availableConnections -join [Environment]::NewLine
-    }
+}
+else {
 
+    $matchedConnections = @(
+        $serviceConnections | Where-Object {
+            [string]$_.name -ieq $GitHubServiceConnection -or
+            [string]$_.id -ieq $GitHubServiceConnection
+        }
+    )
+}
+
+if ($matchedConnections.Count -eq 0) {
     throw @"
 GitHub service connection '$GitHubServiceConnection' was not found.
 
-Organization:
-$Organization
+Connections were successfully retrieved, but no exact match exists.
 
-Project:
-$Project
-
-Available service connections:
-$availableConnectionsText
-
-Required action:
-
-1. Open Azure DevOps.
-2. Navigate to Project Settings.
-3. Open Service connections.
-4. Locate an existing GitHub service connection or create one.
-5. Supply its exact name or GUID to this script.
-
-The connection must have type 'github' and must be authorized for pipeline use.
+Check the connection name or provide its GUID.
 "@
 }
 
 if ($matchedConnections.Count -gt 1) {
-    throw "Multiple service connections matched '$GitHubServiceConnection'. Supply the exact service connection GUID."
+    throw "Multiple service connections matched. Supply GitHubServiceConnectionId."
 }
 
 $serviceConnection = $matchedConnections[0]
 
-# ------------------------------------------------------------
-# 7. Validate connection type
-# ------------------------------------------------------------
+# ============================================================
+# 9. VALIDATE SERVICE CONNECTION
+# ============================================================
+
+Write-Section 'VALIDATING GITHUB SERVICE CONNECTION'
 
 if ([string]$serviceConnection.type -ine 'github') {
-
     throw @"
-The selected service connection is not a GitHub connection.
+Incorrect service connection type.
 
-Connection name: $($serviceConnection.name)
-Connection ID:   $($serviceConnection.id)
-Expected type:   github
-Actual type:     $($serviceConnection.type)
-
-Create or select a GitHub service connection.
+Name: $($serviceConnection.name)
+Type: $($serviceConnection.type)
+Expected: github
 "@
 }
 
-# ------------------------------------------------------------
-# 8. Validate connection readiness
-# ------------------------------------------------------------
-
 if ($serviceConnection.isReady -ne $true) {
-
-    throw @"
-GitHub service connection '$($serviceConnection.name)' is not ready.
-
-Connection ID:
-$($serviceConnection.id)
-
-Open:
-Project Settings -> Service connections -> $($serviceConnection.name)
-
-Check its authentication and reauthorize it if necessary.
-"@
+    throw "GitHub service connection '$($serviceConnection.name)' is not ready."
 }
 
 $serviceConnectionId = [string]$serviceConnection.id
 
 if ([string]::IsNullOrWhiteSpace($serviceConnectionId)) {
-    throw "GitHub service connection '$($serviceConnection.name)' does not contain a valid ID."
+    throw 'Service connection ID is empty.'
 }
 
-Write-Host ''
-Write-Host 'GitHub service connection validated.' -ForegroundColor Green
-Write-Host "Connection name: $($serviceConnection.name)"
-Write-Host "Connection ID:   $serviceConnectionId"
-Write-Host "Connection type: $($serviceConnection.type)"
-Write-Host "Connection URL:  $($serviceConnection.url)"
-
-# ------------------------------------------------------------
-# 9. Validate GitHub URL
-# ------------------------------------------------------------
+if ($serviceConnectionId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+    throw "Invalid service connection GUID: '$serviceConnectionId'."
+}
 
 if (
     -not [string]::IsNullOrWhiteSpace([string]$serviceConnection.url) -and
     [string]$serviceConnection.url -notmatch 'github\.com'
 ) {
-    throw @"
-The selected service connection does not reference GitHub.
-
-Connection: $($serviceConnection.name)
-URL:        $($serviceConnection.url)
-Repository: $GitHubRepository
-"@
+    throw "Selected service connection does not reference GitHub."
 }
 
-# ------------------------------------------------------------
-# 10. Create Azure Pipeline
-# ------------------------------------------------------------
+Write-Host 'GitHub service connection validated.' -ForegroundColor Green
+Write-Host "Connection name: $($serviceConnection.name)"
+Write-Host "Connection ID: $serviceConnectionId"
+Write-Host "Connection type: $($serviceConnection.type)"
 
-Write-Host ''
-Write-Host "Creating Azure Pipeline '$PipelineName'..." -ForegroundColor Cyan
+# ============================================================
+# 10. CREATE AZURE DEVOPS PIPELINE
+# ============================================================
 
-$createOutput = Invoke-AzDevOps `
+Write-Section 'CREATING AZURE DEVOPS PIPELINE'
+
+Write-Host "Pipeline: $PipelineName"
+Write-Host "Repository: $GitHubRepository"
+Write-Host "Branch: $Branch"
+Write-Host "YAML: $YamlPath"
+Write-Host "Service connection ID: $serviceConnectionId"
+
+$createOutput = Invoke-Az `
     -Arguments @(
         'pipelines'
         'create'
@@ -447,54 +490,54 @@ $createOutput = Invoke-AzDevOps `
         '--yaml-path', $YamlPath
         '--service-connection', $serviceConnectionId
         '--skip-first-run', 'true'
-        '--org', $Organization
+        '--organization', $Organization
         '--project', $Project
         '--output', 'json'
         '--only-show-errors'
     ) `
     -ErrorMessage @"
-Unable to create Azure Pipeline '$PipelineName'.
+Azure DevOps pipeline creation failed.
 
+Pipeline: $PipelineName
 Repository: $GitHubRepository
-Project: $Project
+Branch: $Branch
+YAML: $YamlPath
 Service connection: $($serviceConnection.name)
-Service connection ID: $serviceConnectionId
 
-Verify:
-- The GitHub repository exists.
-- The branch exists.
-- The YAML file exists in the repository.
-- The GitHub service connection has access to the repository.
-- The service connection is authorized for pipeline use.
-- The Build Service identity can create pipelines.
+Check:
+- GitHub repository exists.
+- Branch exists.
+- YAML file exists on the specified branch.
+- GitHub service connection can access the repository.
+- Pipeline creation permissions.
+- Service connection authorization.
 "@
 
-# ------------------------------------------------------------
-# 11. Validate creation response
-# ------------------------------------------------------------
+# ============================================================
+# 11. VALIDATE CREATION RESPONSE
+# ============================================================
 
-$createdPipeline = ConvertFrom-AzJson `
+$createdPipeline = Convert-AzJson `
     -Json $createOutput `
-    -Description 'pipeline creation'
+    -Description 'pipeline creation response'
 
 if ($null -eq $createdPipeline.id) {
-    throw "Azure CLI reported success but did not return a pipeline ID for '$PipelineName'."
+    throw 'Pipeline creation response did not contain a pipeline ID.'
 }
 
-# ------------------------------------------------------------
-# 12. Completion
-# ------------------------------------------------------------
+# ============================================================
+# 12. COMPLETION
+# ============================================================
 
+Write-Section 'AZURE PIPELINE CREATED SUCCESSFULLY'
+
+Write-Host "Pipeline name            : $($createdPipeline.name)" -ForegroundColor Green
+Write-Host "Pipeline ID              : $($createdPipeline.id)"
+Write-Host "GitHub repository        : $GitHubRepository"
+Write-Host "GitHub service connection: $($serviceConnection.name)"
+Write-Host "Service connection ID    : $serviceConnectionId"
+Write-Host "Branch                   : $Branch"
+Write-Host "YAML                     : $YamlPath"
+Write-Host "First run                : Skipped"
 Write-Host ''
-Write-Host '============================================================' -ForegroundColor Green
-Write-Host ' AZURE PIPELINE CREATED SUCCESSFULLY' -ForegroundColor Green
-Write-Host '============================================================' -ForegroundColor Green
-Write-Host "Pipeline name          : $($createdPipeline.name)"
-Write-Host "Pipeline ID            : $($createdPipeline.id)"
-Write-Host "GitHub repository      : $GitHubRepository"
-Write-Host "Branch                 : $Branch"
-Write-Host "YAML                   : $YamlPath"
-Write-Host "Service connection     : $($serviceConnection.name)"
-Write-Host "Service connection ID  : $serviceConnectionId"
-Write-Host 'First run              : Skipped'
-Write-Host '============================================================' -ForegroundColor Green
+Write-Host 'Pipeline registration completed successfully.' -ForegroundColor Green
