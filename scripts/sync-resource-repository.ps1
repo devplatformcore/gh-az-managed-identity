@@ -20,7 +20,9 @@ param(
 
     [string] $RepositoryMapPath = (Join-Path $CommonRepositoryPath 'repository-map.json'),
 
-    [string] $AzureRepositoryBaseUrl
+    [string] $AzureRepositoryBaseUrl,
+
+    [string] $TargetBranch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +35,7 @@ if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_EXT_PAT)) {
     throw 'AZURE_DEVOPS_EXT_PAT is required to push the resource and common repository mirrors to Azure Repos.'
 }
 
-$targets = Get-RepositoryTargets -ResourceType $ResourceType -RepositoryMapPath $RepositoryMapPath
+$targets = Get-RepositoryTargets -ResourceType $ResourceType -RepositoryMapPath $RepositoryMapPath -TargetBranch $TargetBranch
 $resourcePath = (Resolve-Path -LiteralPath $ResourceRepositoryPath).Path
 $resourceTerraformPath = Join-Path (Join-Path $resourcePath 'terraform') $ResourceType
 if (-not (Test-Path -LiteralPath $resourceTerraformPath -PathType Container) -or
@@ -45,7 +47,7 @@ if (Test-Path -LiteralPath (Join-Path $resourceTerraformPath 'modules') -PathTyp
 }
 $resourceTerraformPath = (Resolve-Path -LiteralPath $resourceTerraformPath).Path
 $commonPath = (Resolve-Path -LiteralPath $CommonRepositoryPath).Path
-$branch = $targets.Branch
+$branch = if ([string]::IsNullOrWhiteSpace($TargetBranch)) { $targets.Branch } else { $TargetBranch }
 $resourceBranch = $targets.ResourceBranch
 $resourceAzureName = [string]$targets.Resource.azureRepository
 $commonAzureName = [string]$targets.CentralRepository.azureRepos.name

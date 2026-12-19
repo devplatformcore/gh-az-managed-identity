@@ -1014,6 +1014,49 @@ foreach ($resourceType in @($registration.resourceTypes)) {
             -RemoteUrl $azureRemoteUrl `
             -Branch $resourceBranch `
             -RepositoryName ([string]$resourceEntry[0].azureRepository)
+
+        # Bootstrap the daily sync branches when they do not yet exist.
+        # Existing GitHub branches remain authoritative and are never replaced.
+        foreach ($syncBranch in @('main', 'feature', 'local')) {
+            Set-GitHubAuthentication -Token $resolvedGitHubToken
+            $branchHeads = @(& git -C $temporaryRepository ls-remote $githubRemoteUrl "refs/heads/$syncBranch")
+            if ($LASTEXITCODE -ne 0) {
+                throw "Unable to inspect GitHub branch '$syncBranch' for '$resourceType'."
+            }
+            if ($branchHeads.Count -eq 0) {
+                & git -C $temporaryRepository push origin "HEAD:refs/heads/$syncBranch"
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Unable to initialize missing GitHub branch '$syncBranch' for '$resourceType'."
+                }
+            }
+
+            & git -C $temporaryRepository fetch --quiet origin "refs/heads/${syncBranch}:refs/remotes/resource-sync/$syncBranch"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Unable to fetch GitHub branch '$syncBranch' for '$resourceType'."
+            }
+
+            & git -C $temporaryRepository checkout --quiet -B $syncBranch "refs/remotes/resource-sync/$syncBranch"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Unable to prepare GitHub branch '$syncBranch' for scaffold synchronization."
+            }
+            Sync-RepositoryScaffoldFromParent -RepositoryPath $temporaryRepository
+            $scaffoldChanged = Save-CanonicalRepositoryChanges `
+                -RepositoryPath $temporaryRepository `
+                -CommitMessage "chore: update $resourceType repository scaffold"
+            if ($scaffoldChanged) {
+                Set-GitHubAuthentication -Token $resolvedGitHubToken
+                & git -C $temporaryRepository push origin "HEAD:refs/heads/$syncBranch"
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Unable to publish updated scaffold to GitHub branch '$syncBranch'."
+                }
+            }
+
+            Set-AzureDevOpsGitAuthentication
+            & git -C $temporaryRepository push $azureRemoteUrl "refs/remotes/resource-sync/${syncBranch}:refs/heads/$syncBranch"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Unable to mirror '$resourceType' branch '$syncBranch' to Azure Repos. Resolve divergent mirror history before retrying."
+            }
+        }
     }
     finally {
 
@@ -1037,30 +1080,6 @@ foreach ($resourceType in @($registration.resourceTypes)) {
             GitHubRepository        = "$owner/$([string]$resourceEntry[0].githubRepository)"
             Branch                  = $resourceBranch
             YamlPath                = '.azure-pipelines/resource-sync.yml'
-            GitHubServiceConnection = $GitHubServiceConnection
-        }
-
-    Invoke-CompatibleScript `
-        -ScriptPath (Join-Path $PSScriptRoot 'ensure-azure-pipeline.ps1') `
-        -Arguments @{
-            Organization            = $Organization
-            Project                 = $Project
-            PipelineName            = "$resourceType-build"
-            GitHubRepository        = "$owner/$([string]$resourceEntry[0].githubRepository)"
-            Branch                  = $resourceBranch
-            YamlPath                = 'azure-pipelines/build.yml'
-            GitHubServiceConnection = $GitHubServiceConnection
-        }
-
-    Invoke-CompatibleScript `
-        -ScriptPath (Join-Path $PSScriptRoot 'ensure-azure-pipeline.ps1') `
-        -Arguments @{
-            Organization            = $Organization
-            Project                 = $Project
-            PipelineName            = "$resourceType-deploy"
-            GitHubRepository        = "$owner/$([string]$resourceEntry[0].githubRepository)"
-            Branch                  = $resourceBranch
-            YamlPath                = 'azure-pipelines/deploy.yml'
             GitHubServiceConnection = $GitHubServiceConnection
         }
 
@@ -1103,20 +1122,8 @@ $commonRepository = "$owner/$([string]$repositoryMap.centralRepository.github.na
 
 $centralPipelines = @(
     @{
-        Name = 'platformcore-common-mirror'
-        Yaml = 'azure-pipelines/common-mirror.yml'
-    }
-    @{
         Name = 'platformcore-repository-provisioning'
         Yaml = 'azure-pipelines/repository-provisioning.yml'
-    }
-    @{
-        Name = 'platformcore-build'
-        Yaml = 'azure-pipelines/build.yml'
-    }
-    @{
-        Name = 'platformcore-deploy'
-        Yaml = 'azure-pipelines/deploy.yml'
     }
 )
 
@@ -1148,5 +1155,5 @@ Write-Host "GitHub owner         : $owner"
 Write-Host "Common branch        : $commonBranch"
 Write-Host 'GitHub repositories  : Synchronized'
 Write-Host 'Azure Repos mirrors  : Updated'
-Write-Host 'Azure pipelines      : Registered'
+Write-Host 'Provisioning and daily sync pipelines: Registered'
 Write-Host '====================================================' -ForegroundColor Green

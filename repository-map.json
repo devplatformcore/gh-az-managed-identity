@@ -41,6 +41,14 @@
       "dependencies": []
     },
     {
+      "resourceType": "az-monitor-service",
+      "sourcePath": "terraform/az-monitor-service",
+      "githubRepository": "az-monitor-service-iac",
+      "azureRepository": "ado-az-monitor-service",
+      "dependencies": [],
+      "existingGitHubRepositories": []
+    },
+    {
       "resourceType": "az-storage-account",
       "sourcePath": "terraform/az-storage-account",
       "githubRepository": "az-plt-core-storage-account-tf-iac",

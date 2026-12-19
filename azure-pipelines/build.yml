@@ -1,9 +1,15 @@
-trigger: 
-  branches:
-    include:
-      - local
+trigger: none
 
 pr: none
+
+resources:
+  pipelines:
+    - pipeline: repositoryProvisioning
+      source: platformcore-repository-provisioning
+      trigger:
+        branches:
+          include:
+            - local
 
 pool: $(DockerUbuntuAgentPool)
 
@@ -26,6 +32,7 @@ parameters:
       - az-ai-cognitive-account
       - az-aks-cluster
       - az-managed-identity
+      - az-monitor-service
       - az-storage-account
       - az-virtual-network
   - name: environment
@@ -76,4 +83,3 @@ stages:
       environment: ${{ parameters.environment }}
       feedName: $(feedName)
       azureServiceConnection: $(azureServiceConnection)
-      provisionRepositories: true

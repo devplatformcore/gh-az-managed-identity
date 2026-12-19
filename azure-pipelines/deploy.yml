@@ -28,6 +28,7 @@ parameters:
       - az-ai-cognitive-account
       - az-aks-cluster
       - az-managed-identity
+      - az-monitor-service
       - az-storage-account
       - az-virtual-network
   - name: environment

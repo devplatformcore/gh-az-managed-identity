@@ -1,130 +1,61 @@
-# Resource repository synchronization pipeline
-# Location: .azure-pipelines/resource-sync.yml
-
+# Daily branch-by-branch synchronization for each resource repository.
 trigger: none
-
 pr: none
 
+schedules:
+  - cron: "0 2 * * *"
+    displayName: Daily repository synchronization
+    branches:
+      include:
+        - main
+        - feature
+        - local
+    always: true
+
 resources:
-  pipelines:
-    - pipeline: RepoProvisioningPipeline
-      source: platformcore-repository-provisioning
-      trigger:
-        branches:
-          include:
-            - local
-            - feature
-            - main
+  repositories:
+    - repository: common
+      type: github
+      name: devplatformcore/az-aks-platformcore-lz-tf-iac
+      endpoint: SPN-GITHUB-PLATFORMCORE-01
+      ref: refs/heads/local
 
 pool:
   vmImage: ubuntu-latest
 
-variables:
-  - template: /azure-pipelines/variables/platformcore.yml
-
-parameters:
-  - name: resourceType
-    displayName: Terraform resource (used only in resource mode)
-    type: string
-    default: az-aks-cluster
-    values:
-      - az-ai-cognitive-account
-      - az-aks-cluster
-      - az-managed-identity
-      - az-storage-account
-      - az-virtual-network
-
-  - name: commonRepositoryPath
-    displayName: Common repository path
-    type: string
-    default: ''
-
-  - name: azureOrganization
-    displayName: Azure DevOps organization URL
-    type: string
-    default: ''
-
-  - name: azureProject
-    displayName: Azure DevOps project
-    type: string
-    default: ''
-
 steps:
   - checkout: self
-    fetchDepth: 0
     persistCredentials: true
-    clean: true
+    path: resource
 
-  - task: Bash@3
-    displayName: Install Azure DevOps CLI extension
-    inputs:
-      targetType: inline
-      script: |
-        set -e
-
-        if ! az extension show --name azure-devops --only-show-errors >/dev/null 2>&1; then
-          az extension add --name azure-devops --only-show-errors
-        fi
+  - checkout: common
+    persistCredentials: true
+    path: common
 
   - task: PowerShell@2
-    displayName: Validate synchronization parameters
+    displayName: Synchronize current resource branch to common and Azure Repos
     inputs:
       targetType: inline
       pwsh: true
       script: |
         $ErrorActionPreference = 'Stop'
-
-        $resourceType = '${{ parameters.resourceType }}'
-        $commonRepositoryPath = '${{ parameters.commonRepositoryPath }}'
-        $azureOrganization = '${{ parameters.azureOrganization }}'
-        $azureProject = '${{ parameters.azureProject }}'
-
-        if ([string]::IsNullOrWhiteSpace($resourceType)) {
-          throw 'The resourceType parameter is required.'
+        $resourcePath = Join-Path $env:PIPELINE_WORKSPACE 'resource'
+        $commonPath = Join-Path $env:PIPELINE_WORKSPACE 'common'
+        $repositoryMap = Get-Content -LiteralPath (Join-Path $commonPath 'repository-map.json') -Raw | ConvertFrom-Json
+        $resource = @($repositoryMap.resources | Where-Object { $_.githubRepository -ceq '$(Build.Repository.Name)' })
+        if ($resource.Count -ne 1) {
+          throw "Could not uniquely map GitHub repository '$(Build.Repository.Name)' to a Terraform resource."
         }
-
-        if ([string]::IsNullOrWhiteSpace($commonRepositoryPath)) {
-          throw 'The commonRepositoryPath parameter is required.'
+        $resourceType = [string]$resource[0].resourceType
+        & (Join-Path $commonPath 'scripts/sync-resource-repository.ps1') `
+          -ResourceType $resourceType `
+          -ResourceRepositoryPath $resourcePath `
+          -CommonRepositoryPath $commonPath `
+          -AzureOrganization '$(System.CollectionUri)' `
+          -AzureProject '$(System.TeamProject)' `
+          -TargetBranch '$(Build.SourceBranchName)'
+        if ($LASTEXITCODE -ne 0) {
+          throw "Resource synchronization failed with exit code $LASTEXITCODE."
         }
-
-        if ([string]::IsNullOrWhiteSpace($azureOrganization)) {
-          throw 'The azureOrganization parameter is required.'
-        }
-
-        if ([string]::IsNullOrWhiteSpace($azureProject)) {
-          throw 'The azureProject parameter is required.'
-        }
-
-        Write-Host "Resource type: $resourceType"
-        Write-Host "Common repository: $commonRepositoryPath"
-        Write-Host "Azure organization: $azureOrganization"
-        Write-Host "Azure project: $azureProject"
-
-  - task: PowerShell@2
-    displayName: Synchronize resource repository with Azure Repos
-    inputs:
-      targetType: filePath
-      filePath: scripts/sync-resource-repository.ps1
-      pwsh: true
-      arguments: >
-        -ResourceType "${{ parameters.resourceType }}"
-        -ResourceRepositoryPath "$(Build.SourcesDirectory)"
-        -CommonRepositoryPath "${{ parameters.commonRepositoryPath }}"
-        -AzureOrganization "${{ parameters.azureOrganization }}"
-        -AzureProject "${{ parameters.azureProject }}"
     env:
-      AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
-      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-
-  - task: PowerShell@2
-    displayName: Verify synchronization completion
-    inputs:
-      targetType: inline
-      pwsh: true
-      script: |
-        $ErrorActionPreference = 'Stop'
-
-        Write-Host 'Resource repository synchronization completed successfully.'
-        Write-Host "Repository: $(Build.Repository.Name)"
-        Write-Host "Branch: $(Build.SourceBranch)"
-        Write-Host "Commit: $(Build.SourceVersion)"
+      AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)

@@ -19,11 +19,6 @@ parameters:
   - name: azureServiceConnection
     type: string
 
-  # Enable only when repository provisioning is required.
-  - name: provisionRepositories
-    type: boolean
-    default: false
-
 stages:
   - stage: TerraformBuild
     displayName: Check repositories and run Terraform plan
@@ -40,27 +35,6 @@ stages:
             clean: true
             fetchDepth: 0
             persistCredentials: true
-
-          # --------------------------------------------------
-          # 1. Provision Resource Repositories (Optional)
-          # --------------------------------------------------
-
-          - ${{ if eq(parameters.provisionRepositories, true) }}:
-            - task: PowerShell@2
-              displayName: 'Provision Resource Repositories'
-              inputs:
-                targetType: filePath
-                filePath: scripts/provision-resource-repositories.ps1
-                pwsh: true
-                arguments: >
-                  -Organization "$(System.CollectionUri)"
-                  -Project "$(System.TeamProject)"
-                  -GitHubToken "$(githubToken)"
-                  -PushCatalog
-              env:
-                AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
-                GH_TOKEN: $(githubToken)
-                GITHUB_TOKEN: $(githubToken)
 
           # --------------------------------------------------
           # 2. Validate Deployment Mode
@@ -247,8 +221,6 @@ stages:
                   $arguments.ResourceType = '${{ parameters.resourceType }}'
                 }
 
-                $arguments.CreateMissing = $true
-
                 & ./scripts/check-repository-catalog.ps1 @arguments
 
                 if (-not $?) {
@@ -384,13 +356,13 @@ stages:
   # ----------------------------------------------------------
 
   - stage: TerraformBackendCleanup
-    displayName: Delete Terraform state backend
+    displayName: Delete Terraform state backend and resource group
     dependsOn: TerraformBuild
     condition: always()
 
     jobs:
       - job: CleanupBackend
-        displayName: Delete tfstate container and backend storage account
+        displayName: Delete tfstate container, storage account, and resource group
         condition: always()
 
         pool:

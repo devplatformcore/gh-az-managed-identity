@@ -69,7 +69,6 @@ stages:
                 if ('${{ parameters.deploymentMode }}' -eq 'resource') {
                   $arguments.ResourceType = '${{ parameters.resourceType }}'
                 }
-                $arguments.CreateMissing = $true
                 & ./scripts/check-repository-catalog.ps1 @arguments
             env:
               AZURE_DEVOPS_EXT_PAT: $(azureDevOpsAccessToken)
@@ -310,13 +309,13 @@ stages:
                 }
 
   - stage: TerraformBackendCleanup
-    displayName: Delete Terraform state backend
+    displayName: Delete Terraform state backend and resource group
     dependsOn:
       - TerraformDelete
     condition: always()
     jobs:
       - job: CleanupBackend
-        displayName: Delete tfstate container and backend storage account
+        displayName: Delete tfstate container, storage account, and resource group
         condition: always()
         pool: $(DockerUbuntuAgentPool)
         steps:

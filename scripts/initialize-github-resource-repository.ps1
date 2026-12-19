@@ -262,12 +262,18 @@ try {
     New-Item -ItemType Directory -Path $pipelineDirectory -Force | Out-Null
     $commonRepository = "$([string]$targets.CentralRepository.github.owner)/$([string]$targets.CentralRepository.github.name)"
     $pipeline = @'
-trigger:
-  branches:
-    include:
-      - __RESOURCE_BRANCH__
-
+trigger: none
 pr: none
+
+schedules:
+  - cron: "0 2 * * *"
+    displayName: Daily repository synchronization
+    branches:
+      include:
+        - main
+        - feature
+        - local
+    always: true
 
 resources:
   repositories:
@@ -290,26 +296,28 @@ steps:
     path: common
 
   - task: PowerShell@2
-    displayName: Synchronize resource source to common and Azure Repos
+    displayName: Synchronize current resource branch to common and Azure Repos
     inputs:
       targetType: inline
       pwsh: true
       script: |
         $resourcePath = Join-Path $env:PIPELINE_WORKSPACE 'resource'
         $commonPath = Join-Path $env:PIPELINE_WORKSPACE 'common'
-        $resourceConfigPath = Join-Path (Join-Path $resourcePath 'terraform') '__RESOURCE_TYPE__'
-        $metadata = Get-Content -LiteralPath (Join-Path $resourceConfigPath 'metadata.json') -Raw | ConvertFrom-Json
+        $resourceType = '__RESOURCE_TYPE__'
         & (Join-Path $commonPath 'scripts/sync-resource-repository.ps1') `
-          -ResourceType $metadata.name `
+          -ResourceType $resourceType `
           -ResourceRepositoryPath $resourcePath `
           -CommonRepositoryPath $commonPath `
           -AzureOrganization '$(System.CollectionUri)' `
-          -AzureProject '$(System.TeamProject)'
+          -AzureProject '$(System.TeamProject)' `
+          -TargetBranch '$(Build.SourceBranchName)'
+        if ($LASTEXITCODE -ne 0) {
+          throw "Resource synchronization failed with exit code $LASTEXITCODE."
+        }
     env:
       AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
 '@
-    $pipeline = $pipeline.Replace('__RESOURCE_BRANCH__', $branch).
-        Replace('__COMMON_REPOSITORY__', $commonRepository).
+    $pipeline = $pipeline.Replace('__COMMON_REPOSITORY__', $commonRepository).
         Replace('__COMMON_BRANCH__', $commonBranch).
         Replace('__RESOURCE_TYPE__', $ResourceType).
         Replace('__GITHUB_SERVICE_CONNECTION__', $GitHubServiceConnection)

@@ -70,50 +70,63 @@ Write-Host "Resource group: $ResourceGroupName"
 Write-Host "Storage account: $StorageAccountName"
 Write-Host "Container      : $ContainerName"
 
+$resourceGroupExists = [string](az group exists --name $ResourceGroupName --only-show-errors)
+$resourceGroupExists = $resourceGroupExists.Trim()
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to check resource group '$ResourceGroupName'."
+}
+if ($resourceGroupExists -cne 'true') {
+    Write-Host "Resource group '$ResourceGroupName' was not found. Nothing to delete." -ForegroundColor Yellow
+    return
+}
+
+$storageAccountExists = $false
 $null = az storage account show `
     --name $StorageAccountName `
     --resource-group $ResourceGroupName `
     --only-show-errors `
     2>$null
 if ($LASTEXITCODE -eq 0) {
-    $containerExists = az storage container exists `
+    $storageAccountExists = $true
+}
+
+$containerExists = $false
+if ($storageAccountExists) {
+    $containerResult = az storage container exists `
         --name $ContainerName `
         --account-name $StorageAccountName `
         --auth-mode login `
-        --only-show-errors `
-        | ConvertFrom-Json
+        --only-show-errors
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to check Terraform state container '$ContainerName'."
     }
+    $containerExists = [bool](($containerResult | ConvertFrom-Json).exists)
+}
 
-    $target = "$ResourceGroupName / $StorageAccountName / $ContainerName"
-    if ($WhatIfPreference) {
-        $null = $PSCmdlet.ShouldProcess(
-            $target,
-            "Delete Terraform state container and storage account in subscription $SubscriptionId"
-        )
-        return
-    }
-    $confirmed = $Force -or $PSCmdlet.ShouldProcess(
-        $target,
-        "Delete Terraform state container and storage account in subscription $SubscriptionId"
+$target = "$ResourceGroupName / $StorageAccountName / $ContainerName"
+$action = "Delete Terraform state container, storage account, and resource group in subscription $SubscriptionId"
+if ($WhatIfPreference) {
+    $null = $PSCmdlet.ShouldProcess($target, $action)
+    return
+}
+$confirmed = $Force -or $PSCmdlet.ShouldProcess($target, $action)
+if (-not $confirmed) {
+    Write-Warning 'Operation cancelled. No Azure resources were changed.'
+    return
+}
+
+if ($containerExists) {
+    Write-Step "Deleting state container: $ContainerName"
+    Invoke-Az -Arguments @(
+        'storage', 'container', 'delete',
+        '--name', $ContainerName,
+        '--account-name', $StorageAccountName,
+        '--auth-mode', 'login',
+        '--only-show-errors'
     )
-    if (-not $confirmed) {
-        Write-Warning 'Operation cancelled. No Azure resources were changed.'
-        return
-    }
+}
 
-    if ($containerExists.exists) {
-        Write-Step "Deleting state container: $ContainerName"
-        Invoke-Az -Arguments @(
-            'storage', 'container', 'delete',
-            '--name', $ContainerName,
-            '--account-name', $StorageAccountName,
-            '--auth-mode', 'login',
-            '--only-show-errors'
-        )
-    }
-
+if ($storageAccountExists) {
     Write-Step "Deleting storage account: $StorageAccountName"
     Invoke-Az -Arguments @(
         'storage', 'account', 'delete',
@@ -124,8 +137,15 @@ if ($LASTEXITCODE -eq 0) {
     )
 }
 else {
-    Write-Host "Terraform backend resources were not found. Nothing to delete." -ForegroundColor Yellow
-    return
+    Write-Host "Storage account '$StorageAccountName' was not found; continuing with resource group deletion." -ForegroundColor Yellow
 }
 
-Write-Host "`nTerraform state backend '$StorageAccountName/$ContainerName' cleanup is complete." -ForegroundColor Green
+Write-Step "Deleting resource group: $ResourceGroupName"
+Invoke-Az -Arguments @(
+    'group', 'delete',
+    '--name', $ResourceGroupName,
+    '--yes',
+    '--only-show-errors'
+)
+
+Write-Host "`nTerraform state backend and resource group '$ResourceGroupName' cleanup is complete." -ForegroundColor Green

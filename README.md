@@ -1,12 +1,12 @@
 # PlatformCore Azure landing-zone Terraform
 
-This repository is the common Terraform source catalog and Azure DevOps (ADO) pipeline source. Each resource also has an independent GitHub repository and an Azure Repos mirror. GitHub is canonical; ADO Pipelines handle repository provisioning, synchronization, build, and deployment. There are no GitHub Actions workflows.
+This repository is the common Terraform source catalog and Azure DevOps (ADO) pipeline source. Each resource also has an independent GitHub repository and an Azure Repos mirror. GitHub is canonical. Provisioning creates the resource repositories and installs their scaffold, then registers one daily ADO sync pipeline per resource. Build and deploy YAML/templates are included as scaffold; repository provisioning does not create their pipeline definitions. There are no GitHub Actions workflows.
 
 ## Repository provisioning and resource discovery
 
-`azure-pipelines/repository-provisioning.yml` discovers immediate resource folders under `terraform/`. The `scripts/provision-resource-repositories.ps1` orchestrator registers new folders, creates their GitHub and Azure Repos repositories, seeds the GitHub resource source, mirrors it to ADO, and creates the ADO resource-sync pipeline. It also ensures the common-mirror and repository-provisioning pipelines exist.
+`azure-pipelines/repository-provisioning.yml` discovers immediate resource folders under `terraform/`. The `scripts/provision-resource-repositories.ps1` orchestrator registers new folders, creates their GitHub and Azure Repos repositories, seeds the GitHub resource source and scaffold, mirrors it to ADO, creates one resource-sync pipeline per resource, and creates the repository-provisioning pipeline. Missing `main`, `feature`, or `local` branches are initialized from the provisioned resource branch; existing branch histories are preserved and their scaffold is refreshed.
 
-Run the orchestrator once to bootstrap the ADO pipeline definitions; later changes to Terraform resources or the repository catalog trigger the provisioning pipeline automatically. The build pipeline runs after provisioning completes and checks that the common and selected resource repositories exist before Terraform runs.
+Run the orchestrator once to bootstrap the repository-provisioning and resource-sync pipeline definitions. After bootstrap, changes under `terraform/`, `repository-map.json`, `scripts/`, or `azure-pipelines/` on `local` trigger provisioning. The build pipeline runs only after provisioning succeeds, so repository checks do not race repository creation. Each resource sync pipeline also runs daily at 02:00 UTC for `main`, `feature`, and `local`, synchronizing that branch's Terraform folder into the matching common GitHub branch and updating the matching resource and common Azure Repos branches. The sync pipeline does not merge one branch into another; promote changes between branches through the normal Git workflow.
 
 For a new resource, use a lowercase kebab-case folder such as `terraform/az-key-vault`. Registration creates `metadata.json` at version `0.1.0` if missing, adds comment-only `dev.tfvars`, `stag.tfvars`, and `prod.tfvars` placeholders, adds default private repository names `gh-az-key-vault` and `ado-az-key-vault`, and updates the resource choices in the build/deploy YAML; existing entries in `repository-map.json` are preserved. Add a mapping before provisioning when custom repo names, branches, or dependencies are required.
 
@@ -42,8 +42,8 @@ Fill in each tracked environment-specific `.tfvars` file with the non-secret val
 3. Configure the GitHub secrets `GitHubProvisioningToken` (organization repository creation and contents write) and `GitHubWriteToken` (contents write on the common repo for metadata version commits). Build/deploy repository checks use `GitHubReadToken` with read access.
 4. Allow the pipeline Build Service identity to create Azure Repos repositories and ADO pipeline definitions, read/write the required mirrors, and publish/download Universal Packages. Enable the OAuth access token for scripts using `System.AccessToken`.
 5. Create the Azure Resource Manager service connection. Grant it permission to provision the state resource group, storage account, and container, plus `Storage Blob Data Contributor` on the state storage account and the required Terraform resource permissions.
-6. Bootstrap repository provisioning by running the local orchestrator below or by manually creating and running an ADO pipeline from `azure-pipelines/repository-provisioning.yml`. It creates the `platformcore-repository-provisioning`, common-mirror, and per-resource sync pipeline definitions.
-7. Create ADO pipelines from `azure-pipelines/build.yml` and `azure-pipelines/deploy.yml`. Build runs after the repository-provisioning pipeline completes.
+6. Bootstrap repository provisioning by running the local orchestrator below or by manually creating and running an ADO pipeline from `azure-pipelines/repository-provisioning.yml`. It creates the `platformcore-repository-provisioning` definition and one `sync-<resourceType>` definition per resource. It does not create build, deploy, or common-mirror pipeline definitions.
+7. If build/deploy automation is needed, create those ADO pipelines separately from `azure-pipelines/build.yml` and `azure-pipelines/deploy.yml`; they are not part of repository provisioning.
 8. Set ADO variables `AzureServiceConnection` and `AzureSubscriptionId` for automatically triggered builds; these are the defaults for manually queued build/deploy runs. The backend uses resource group `rg-tf-backend-platformcore`, storage account `platformcorestgbackend`, and container `tfstate`. Select `dev`, `stag`, or `prod` through the pipeline `environment` parameter. Set the Azure `location` value in the matching environment `.tfvars` file; location is derived from tfvars and is not a pipeline parameter.
 
 Repository names, branch mappings, and resource dependencies are maintained in `repository-map.json`; organization/project and Azure details are pipeline parameters or ADO variables. Provisioning is idempotent and will not force-push over incompatible repository history.
@@ -51,7 +51,7 @@ Repository names, branch mappings, and resource dependencies are maintained in `
 ## Repository provisioning scripts
 
 - `scripts/register-terraform-resources.ps1` discovers Terraform resource folders and updates the catalog.
-- `scripts/provision-resource-repositories.ps1` orchestrates GitHub/Azure repository creation, resource initialization, mirroring, and pipeline creation.
+- `scripts/provision-resource-repositories.ps1` orchestrates GitHub/Azure repository creation, resource scaffold initialization, mirroring, and provisioning/sync pipeline definition creation.
 - `scripts/ensure-github-repositories.ps1` and `scripts/ensure-azure-repos.ps1` provide read/check/create operations for their respective platforms.
 - `scripts/initialize-github-resource-repository.ps1` seeds or migrates one resource repository.
 - `scripts/sync-resource-repository.ps1` synchronizes resource changes back to the common and Azure Repositories.

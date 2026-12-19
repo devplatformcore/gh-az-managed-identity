@@ -5,7 +5,9 @@ function Get-RepositoryTargets {
         [string] $ResourceType,
 
         [Parameter(Mandatory)]
-        [string] $RepositoryMapPath
+        [string] $RepositoryMapPath,
+
+        [string] $TargetBranch
     )
 
     if (-not (Test-Path -LiteralPath $RepositoryMapPath -PathType Leaf)) {
@@ -37,6 +39,12 @@ function Get-RepositoryTargets {
     }
     if ($resourceBranch -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
         throw "Resource '$ResourceType' in '$RepositoryMapPath' must define a valid branch."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetBranch)) {
+        if ($TargetBranch -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
+            throw "Target branch '$TargetBranch' is invalid."
+        }
+        $resourceBranch = $TargetBranch
     }
 
     [pscustomobject]@{
